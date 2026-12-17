@@ -146,7 +146,41 @@ export interface ReferralCreditEmailData {
   referredName?: string;
 }
 
-export async function sendReferralCreditEmail(to: string, data: ReferralCreditEmailData): Promise<void> {
+export interface BusinessWelcomeEmailData {
+  companyName: string;
+  managerName: string;
+  managerEmail: string;
+  managerPhone?: string | null;
+}
+
+/** Sent after a business account application has been approved. */
+export async function sendBusinessWelcomeEmail(
+  to: string,
+  data: BusinessWelcomeEmailData
+): Promise<void> {
+  const body = `
+    <p>Welcome to Lumigift Business, <strong>${data.companyName}</strong>.</p>
+    <p>Your account has been approved and bulk gift creation is now available.</p>
+    <div class="highlight">
+      <p class="label">Your account manager</p>
+      <p class="value">${data.managerName}</p>
+      <p><a href="mailto:${data.managerEmail}" style="color:#c0c0d0">${data.managerEmail}</a></p>
+      ${data.managerPhone ? `<p>${data.managerPhone}</p>` : ""}
+    </div>
+    <p>Reply to this email or contact your account manager whenever you need help.</p>
+  `;
+  await getResend().emails.send({
+    from: FROM,
+    to,
+    subject: "Welcome to Lumigift Business",
+    html: baseTemplate("Welcome to Lumigift Business", body),
+  });
+}
+
+export async function sendReferralCreditEmail(
+  to: string,
+  data: ReferralCreditEmailData
+): Promise<void> {
   const body = `
     <p>Hi ${data.referrerName},</p>
     <p>Great news — your referral reward has been credited! 🎉</p>

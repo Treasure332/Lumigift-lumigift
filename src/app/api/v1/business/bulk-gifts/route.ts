@@ -47,7 +47,7 @@ export const POST = withErrorHandler(
     // 20 gifts per Stellar transaction (factory pattern, atomic per batch).
     let batches: Awaited<ReturnType<typeof batchInitializeGifts>> | undefined;
     if (order.status === "paid") {
-      batches = await batchInitializeGifts(order.id, items);
+      batches = await batchInitializeGifts(userId, items);
     }
 
     return NextResponse.json(

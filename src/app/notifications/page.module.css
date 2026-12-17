@@ -111,6 +111,55 @@
   transition: border-color var(--transition-fast, 120ms ease);
 }
 
+.notificationButton,
+.notificationContent {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  width: 100%;
+}
+
+.notificationButton {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+
+.notificationButton:disabled {
+  cursor: wait;
+}
+
+.notificationButton:focus-visible {
+  outline: 2px solid var(--color-brand-primary, #6c3bff);
+  outline-offset: 4px;
+  border-radius: var(--radius-sm);
+}
+
+.typeIcon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: var(--radius-full, 9999px);
+  background-color: rgba(108, 59, 255, 0.12);
+  font-size: 1.15rem;
+  line-height: 1;
+}
+
+.itemContent {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
 .unread {
   border-color: var(--color-brand-primary, #6c3bff);
   background-color: rgba(108, 59, 255, 0.04);
@@ -144,38 +193,25 @@
   color: var(--color-text-muted, #5a5a72);
 }
 
+.readStatus {
+  color: var(--color-text-muted, #5a5a72);
+  font-size: var(--text-xs);
+  font-weight: var(--font-medium);
+}
+
 .message {
+  display: block;
   font-size: var(--text-sm);
   color: var(--color-text-primary);
   line-height: var(--leading-normal, 1.5);
   margin: 0;
 }
 
-.markReadButton {
+.markReadText {
   align-self: flex-start;
-  padding: var(--space-1) var(--space-3);
-  border: 1px solid var(--color-border, #2a2a3a);
-  border-radius: var(--radius-sm, 0.375rem);
-  background: transparent;
-  color: var(--color-text-secondary, #9898b0);
+  color: var(--color-brand-primary, #6c3bff);
   font-size: var(--text-xs);
-  cursor: pointer;
-  transition: color var(--transition-fast), border-color var(--transition-fast);
-}
-
-.markReadButton:hover:not(:disabled) {
-  color: var(--color-text-primary);
-  border-color: var(--color-text-secondary);
-}
-
-.markReadButton:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.markReadButton:focus-visible {
-  outline: 2px solid var(--color-brand-primary, #6c3bff);
-  outline-offset: 2px;
+  font-weight: var(--font-semibold);
 }
 
 /* ── Empty state ────────────────────────────────────────────────────────── */
@@ -207,6 +243,33 @@
   font-size: var(--text-sm);
   color: var(--color-text-muted, #5a5a72);
   text-align: center;
+}
+
+.loadMoreButton {
+  display: block;
+  margin: var(--space-4) auto 0;
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--color-border, #2a2a3a);
+  border-radius: var(--radius-md, 0.5rem);
+  background: var(--color-bg-surface, #16161f);
+  color: var(--color-text-primary);
+  font-size: var(--text-sm);
+  font-weight: var(--font-medium);
+  cursor: pointer;
+}
+
+.loadMoreButton:hover:not(:disabled) {
+  border-color: var(--color-brand-primary, #6c3bff);
+}
+
+.loadMoreButton:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+
+.loadMoreButton:focus-visible {
+  outline: 2px solid var(--color-brand-primary, #6c3bff);
+  outline-offset: 2px;
 }
 
 /* ── Skeleton ───────────────────────────────────────────────────────────── */

@@ -45,6 +45,171 @@ export interface CsvRowError {
   error: string;
 }
 
+export type BusinessApplicationStatus = "pending" | "approved" | "rejected";
+
+export interface BusinessBillingInfo {
+  billingName: string;
+  address: string;
+  city: string;
+  country: string;
+  taxId?: string;
+}
+
+export interface BusinessApplication {
+  id: string;
+  userId: string;
+  companyName: string;
+  registrationNumber: string;
+  contactEmail: string;
+  billingInfo: BusinessBillingInfo;
+  status: BusinessApplicationStatus;
+  rejectionReason: string | null;
+  reviewedBy: string | null;
+  reviewedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+interface BusinessApplicationRow {
+  id: string;
+  user_id: string;
+  company_name: string;
+  registration_number: string;
+  contact_email: string;
+  billing_info: BusinessBillingInfo;
+  status: BusinessApplicationStatus;
+  rejection_reason: string | null;
+  reviewed_by: string | null;
+  reviewed_at: Date | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+function mapBusinessApplication(row: BusinessApplicationRow): BusinessApplication {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    companyName: row.company_name,
+    registrationNumber: row.registration_number,
+    contactEmail: row.contact_email,
+    billingInfo: row.billing_info,
+    status: row.status,
+    rejectionReason: row.rejection_reason,
+    reviewedBy: row.reviewed_by,
+    reviewedAt: row.reviewed_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export interface SubmitBusinessApplicationInput {
+  companyName: string;
+  registrationNumber: string;
+  contactEmail: string;
+  billingInfo: BusinessBillingInfo;
+}
+
+/** Creates or updates the user's business application and assigns the business role. */
+export async function submitBusinessApplication(
+  userId: string,
+  input: SubmitBusinessApplicationInput
+): Promise<BusinessApplication> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("UPDATE users SET role = 'business' WHERE id = $1", [userId]);
+    const { rows } = await client.query<BusinessApplicationRow>(
+      `INSERT INTO business_account_applications
+         (user_id, company_name, registration_number, contact_email, billing_info)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (user_id) DO UPDATE SET
+         company_name = EXCLUDED.company_name,
+         registration_number = EXCLUDED.registration_number,
+         contact_email = EXCLUDED.contact_email,
+         billing_info = EXCLUDED.billing_info,
+         status = 'pending',
+         rejection_reason = NULL,
+         reviewed_by = NULL,
+         reviewed_at = NULL,
+         updated_at = NOW()
+       RETURNING *`,
+      [
+        userId,
+        input.companyName,
+        input.registrationNumber,
+        input.contactEmail,
+        JSON.stringify(input.billingInfo),
+      ]
+    );
+    await client.query("COMMIT");
+    return mapBusinessApplication(rows[0]);
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+/** Loads the authenticated user's business application. */
+export async function getBusinessApplication(userId: string): Promise<BusinessApplication | null> {
+  const { rows } = await pool.query<BusinessApplicationRow>(
+    "SELECT * FROM business_account_applications WHERE user_id = $1",
+    [userId]
+  );
+  return rows[0] ? mapBusinessApplication(rows[0]) : null;
+}
+
+/** Lists business applications for the admin review queue. */
+export async function listBusinessApplications(): Promise<BusinessApplication[]> {
+  const { rows } = await pool.query<BusinessApplicationRow>(
+    "SELECT * FROM business_account_applications ORDER BY created_at DESC"
+  );
+  return rows.map(mapBusinessApplication);
+}
+
+/** Approves or rejects a pending application. */
+export async function reviewBusinessApplication(
+  applicationId: string,
+  adminUserId: string,
+  status: "approved" | "rejected",
+  rejectionReason?: string
+): Promise<BusinessApplication | null> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const { rows } = await client.query<BusinessApplicationRow>(
+      `UPDATE business_account_applications
+       SET status = $2,
+           rejection_reason = $3,
+           reviewed_by = $4,
+           reviewed_at = NOW(),
+           updated_at = NOW()
+       WHERE id = $1 AND status = 'pending'
+       RETURNING *`,
+      [applicationId, status, status === "rejected" ? (rejectionReason ?? null) : null, adminUserId]
+    );
+    if (!rows[0]) {
+      await client.query("ROLLBACK");
+      return null;
+    }
+
+    if (status === "approved") {
+      await client.query("UPDATE users SET account_type = 'business' WHERE id = $1", [
+        rows[0].user_id,
+      ]);
+    }
+
+    await client.query("COMMIT");
+    return mapBusinessApplication(rows[0]);
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 /** Splits one CSV line, honouring double-quoted fields and `""` escapes. */
 function parseCsvLine(line: string): string[] {
   const fields: string[] = [];
@@ -132,11 +297,14 @@ export function parseRecipientsCsv(csv: string): { items: BulkGiftItem[]; errors
 
 /** Throws 403 unless the user has a business account. */
 export async function assertBusinessAccount(userId: string): Promise<void> {
-  const { rows } = await pool.query<{ account_type: string }>(
-    "SELECT account_type FROM users WHERE id = $1",
+  const { rows } = await pool.query<{ account_type: string; status: string }>(
+    `SELECT u.account_type, b.status
+     FROM users u
+     LEFT JOIN business_account_applications b ON b.user_id = u.id
+     WHERE u.id = $1`,
     [userId]
   );
-  if (rows[0]?.account_type !== "business") {
+  if (rows[0]?.account_type !== "business" || rows[0]?.status !== "approved") {
     throw new AppError(ERROR_CODES.FORBIDDEN, "A business account is required", 403);
   }
 }
@@ -349,7 +517,9 @@ export function generateInvoicePdf(order: BulkGiftOrder, options: InvoicePdfOpti
     "",
     `Gift count: ${order.items.length}`,
     `Total: ${fmt(order.totalNgn)}`,
-    ...(options.totalUsdc !== undefined ? [`Total USDC: ${options.totalUsdc.toFixed(2)} USDC`] : []),
+    ...(options.totalUsdc !== undefined
+      ? [`Total USDC: ${options.totalUsdc.toFixed(2)} USDC`]
+      : []),
     ...(options.vatNgn !== undefined ? [`VAT: ${fmt(options.vatNgn)}`] : []),
   ];
 
