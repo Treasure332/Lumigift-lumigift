@@ -15,6 +15,7 @@ import { TemplateSelector } from "./TemplateSelector";
 import { WizardProgress } from "./WizardProgress";
 import { GiftPreviewCard } from "./GiftPreviewCard";
 import { ThemePicker } from "./ThemePicker";
+import { GiftMessageEditor } from "./GiftMessageEditor";
 import { BLANK_TEMPLATE, type GiftTemplate } from "@/lib/giftTemplates";
 import styles from "./GiftWizard.module.css";
 
@@ -373,19 +374,14 @@ export function GiftWizard() {
             error={errors.amountNgn?.message}
             {...register("amountNgn", { valueAsNumber: true })}
           />
-          <div className="input-group">
-            <label className="input-label" htmlFor="message">
-              Personal Message (optional)
-            </label>
-            <textarea
-              id="message"
-              className="input"
-              rows={4}
-              placeholder="Write something heartfelt…"
-              {...register("message")}
-            />
-            {errors.message && <span className="input-error-msg">{errors.message.message}</span>}
-          </div>
+          <GiftMessageEditor
+            id="message"
+            value={watch("message") ?? ""}
+            onChange={(message) =>
+              setValue("message", message, { shouldDirty: true, shouldValidate: true })
+            }
+            error={errors.message?.message}
+          />
           <div className={styles.nav}>
             <Button variant="secondary" onClick={back}>
               Back

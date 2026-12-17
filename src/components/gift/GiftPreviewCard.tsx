@@ -2,6 +2,7 @@ import type { CreateGiftInput } from "@/types/schemas";
 import type { GiftTemplate } from "@/lib/giftTemplates";
 import { formatUnlockDate } from "@/lib/dateFormat";
 import { giftThemeStyle } from "@/lib/giftThemes";
+import { GiftMessageText } from "./GiftMessageText";
 import styles from "./GiftPreviewCard.module.css";
 
 interface GiftPreviewCardProps {
@@ -70,7 +71,9 @@ export function GiftPreviewCard({ data, template, onEdit, compact = false }: Gif
       {data.message && (
         <div className={styles.message}>
           <span className={styles.rowLabel}>Message</span>
-          <p>{data.message}</p>
+          <p>
+            <GiftMessageText message={data.message} />
+          </p>
           {!compact && (
             <button type="button" className={styles.edit} onClick={() => onEdit(2)}>
               Edit

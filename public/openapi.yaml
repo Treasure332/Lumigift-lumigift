@@ -65,6 +65,49 @@ tags:
     description: Service health check
 
 paths:
+  /api/v1/gifts/templates:
+    get:
+      tags: [Gifts]
+      summary: List curated gift message templates
+      description: Returns active message templates, optionally filtered by occasion type.
+      security: []
+      parameters:
+        - name: occasionType
+          in: query
+          schema:
+            type: string
+            enum: [anniversary, birthday, christmas, eid, graduation, housewarming, new_baby, thank_you, valentines, wedding]
+      responses:
+        "200":
+          description: Active gift message templates
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          type: object
+                          required: [id, occasionType, occasion, emoji, suggestedMessage]
+                          properties:
+                            id:
+                              type: string
+                            occasionType:
+                              type: string
+                            occasion:
+                              type: string
+                            emoji:
+                              type: string
+                            suggestedMessage:
+                              type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
   /api/v1/csrf:
     get:
       tags: [Auth]
@@ -662,6 +705,144 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "500":
           $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/admin/gifts/templates:
+    get:
+      tags: [Admin]
+      summary: List gift message templates
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: includeArchived
+          in: query
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: Templates for administration
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      tags: [Admin]
+      summary: Create a gift message template
+      description: Requires an admin session and CSRF token.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: x-csrf-token
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [occasionType, occasion, emoji, suggestedMessage]
+              properties:
+                occasionType:
+                  type: string
+                  enum: [anniversary, birthday, christmas, eid, graduation, housewarming, new_baby, thank_you, valentines, wedding]
+                occasion:
+                  type: string
+                  maxLength: 60
+                emoji:
+                  type: string
+                  maxLength: 16
+                suggestedMessage:
+                  type: string
+                  maxLength: 500
+      responses:
+        "201":
+          description: Template created
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/admin/gifts/templates/{id}:
+    patch:
+      tags: [Admin]
+      summary: Edit or restore a gift message template
+      description: Requires an admin session and CSRF token. Set `isArchived` to control visibility.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: x-csrf-token
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                occasionType:
+                  type: string
+                  enum: [anniversary, birthday, christmas, eid, graduation, housewarming, new_baby, thank_you, valentines, wedding]
+                occasion:
+                  type: string
+                  maxLength: 60
+                emoji:
+                  type: string
+                  maxLength: 16
+                suggestedMessage:
+                  type: string
+                  maxLength: 500
+                isArchived:
+                  type: boolean
+      responses:
+        "200":
+          description: Template updated
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Template not found
+    delete:
+      tags: [Admin]
+      summary: Archive a gift message template
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: x-csrf-token
+          in: header
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Template archived
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Template not found
 
   /api/v1/admin/gifts:
     get:
