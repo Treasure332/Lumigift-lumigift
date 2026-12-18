@@ -3,6 +3,7 @@
 import { useState, useId, useEffect, useRef, useCallback } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { signIn } from "next-auth/react";
+import { invalidatePendingClaims } from "@/hooks/usePendingClaims";
 import {
   browserSupportsWebAuthn,
   startAuthentication,
@@ -13,7 +14,26 @@ import { Button } from "@/components/ui/Button";
 import { useCsrf } from "@/hooks/useCsrf";
 import styles from "./page.module.css";
 
-type Step = "phone" | "otp" | "passkey-offer";
+type Step = "phone" | "otp" | "totp" | "passkey-offer";
+
+/**
+ * Prefix of the error the server returns after a valid SMS OTP when the account
+ * has authenticator-app 2FA enabled (issue #635). Mirrors
+ * `TWO_FACTOR_REQUIRED_PREFIX` in `@/lib/auth`, which cannot be imported into a
+ * client component.
+ */
+const TWO_FACTOR_REQUIRED_PREFIX = "TWO_FACTOR_REQUIRED:";
+
+/** Maps the stable error messages of the "totp" provider to user-facing copy. */
+function twoFactorErrorMessage(code: string | undefined): string {
+  if (code === "TWO_FACTOR_LOCKED") {
+    return "Too many incorrect codes. Request a new SMS code to start again.";
+  }
+  if (code === "TWO_FACTOR_EXPIRED") {
+    return "This sign-in attempt expired. Go back and request a new SMS code.";
+  }
+  return "That code is not valid. Check it and try again.";
+}
 
 const RESEND_COOLDOWN_SECONDS = 60;
 const MAX_ATTEMPTS = 5;
@@ -38,6 +58,9 @@ export default function LoginPage() {
   const [step, setStep] = useState<Step>("phone");
   const [phone, setPhone] = useState("");
   const [otp, setOtp] = useState("");
+  // Issue #635: authenticator-app (TOTP) second step
+  const [challenge, setChallenge] = useState("");
+  const [totpCode, setTotpCode] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Detected after mount to avoid an SSR/client hydration mismatch
@@ -137,6 +160,13 @@ export default function LoginPage() {
         otp,
         redirect: false,
       });
+      if (result?.error?.startsWith(TWO_FACTOR_REQUIRED_PREFIX)) {
+        // SMS code accepted, but the account also needs its authenticator code.
+        setChallenge(result.error.slice(TWO_FACTOR_REQUIRED_PREFIX.length));
+        setTotpCode("");
+        setStep("totp");
+        return;
+      }
       if (result?.error) throw new Error("Invalid OTP. Please try again.");
       // Offer passkey registration after a successful OTP login on supported devices
       if (passkeySupported) {
@@ -144,6 +174,34 @@ export default function LoginPage() {
         return;
       }
       // Redirect to the validated callbackUrl (or /dashboard as fallback)
+      void invalidatePendingClaims();
+      router.push(callbackUrl);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Verification failed");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  /** Second step: exchange the challenge + authenticator (or recovery) code for a session. */
+  const handleVerifyTotp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    setError(null);
+    try {
+      const result = await signIn("totp", { challenge, code: totpCode.trim(), redirect: false });
+      if (result?.error) {
+        const message = twoFactorErrorMessage(result.error);
+        if (result.error === "TWO_FACTOR_LOCKED" || result.error === "TWO_FACTOR_EXPIRED") {
+          setChallenge("");
+        }
+        throw new Error(message);
+      }
+      if (passkeySupported) {
+        setStep("passkey-offer");
+        return;
+      }
+      void invalidatePendingClaims();
       router.push(callbackUrl);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Verification failed");
@@ -171,6 +229,7 @@ export default function LoginPage() {
         redirect: false,
       });
       if (result?.error) throw new Error("Biometric sign-in failed. Use a one-time code instead.");
+      void invalidatePendingClaims();
       router.push(callbackUrl);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Biometric sign-in failed");
@@ -195,6 +254,7 @@ export default function LoginPage() {
       });
       const verifyJson = await verifyRes.json();
       if (!verifyJson.success) throw new Error(verifyJson.error);
+      void invalidatePendingClaims();
       router.push(callbackUrl);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not enable biometric sign-in");
@@ -215,7 +275,9 @@ export default function LoginPage() {
       ? "Step 1 of 2: Enter your phone number"
       : step === "otp"
         ? "Step 2 of 2: Enter the verification code"
-        : "Signed in. Optionally enable biometric sign-in";
+        : step === "totp"
+          ? "Two-factor authentication: enter the code from your authenticator app"
+          : "Signed in. Optionally enable biometric sign-in";
 
   const attemptsRemaining = MAX_ATTEMPTS - attemptCount;
 
@@ -233,14 +295,18 @@ export default function LoginPage() {
               ? "Sign in to Lumigift"
               : step === "otp"
                 ? "Enter your OTP"
-                : "Enable biometric sign-in?"}
+                : step === "totp"
+                  ? "Two-factor authentication"
+                  : "Enable biometric sign-in?"}
           </h1>
           <p className={styles.subtitle} id={`${statusId}-desc`}>
             {step === "phone"
               ? "Enter your phone number to receive a one-time code."
               : step === "otp"
                 ? `We sent a 6-digit code to ${phone}.`
-                : "Use your fingerprint or Face ID next time instead of waiting for a code."}
+                : step === "totp"
+                  ? "Enter the 6-digit code from your authenticator app, or one of your recovery codes."
+                  : "Use your fingerprint or Face ID next time instead of waiting for a code."}
           </p>
 
           {step === "passkey-offer" ? (
@@ -261,6 +327,45 @@ export default function LoginPage() {
                 Not now
               </button>
             </div>
+          ) : step === "totp" ? (
+            <form
+              onSubmit={handleVerifyTotp}
+              className={styles.form}
+              noValidate
+              aria-label="Two-factor authentication form"
+              aria-describedby={`${statusId}-desc`}
+            >
+              <Input
+                label="Authenticator or recovery code"
+                type="text"
+                inputMode="text"
+                autoComplete="one-time-code"
+                autoCapitalize="characters"
+                maxLength={16}
+                placeholder="123456"
+                value={totpCode}
+                onChange={(e) => setTotpCode(e.target.value)}
+                required
+                aria-label="6-digit authenticator code or a recovery code"
+                aria-describedby={error ? errorId : undefined}
+                error={error ?? undefined}
+              />
+              <Button type="submit" fullWidth loading={loading} disabled={!challenge || !totpCode.trim()}>
+                Verify &amp; Sign In
+              </Button>
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm btn--full"
+                onClick={() => {
+                  setStep("phone");
+                  setChallenge("");
+                  setTotpCode("");
+                  setError(null);
+                }}
+              >
+                Start over
+              </button>
+            </form>
           ) : step === "phone" ? (
             <form
               onSubmit={handleSendOtp}

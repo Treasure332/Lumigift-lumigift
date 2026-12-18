@@ -118,6 +118,21 @@ Set this to the old `NEXTAUTH_SECRET` when rotating so existing sessions remain 
 Remove this variable after `NEXTAUTH_ROTATION_GRACE_HOURS` has elapsed.  
 See `docs/ops/key-rotation.md` for the full rotation procedure.
 
+### `TOTP_ENCRYPTION_KEY`
+
+| | |
+|---|---|
+| **Required** | Yes, to enroll or use two-factor authentication (issue #635) |
+| **Scope** | Server only |
+| **Format** | 32 bytes: 64 hex characters (or base64). Generate with `openssl rand -hex 32` |
+| **Example** | *(not shown)* |
+
+Key used to encrypt each user's TOTP shared secret at rest with AES-256-GCM (the ciphertext is bound to the
+user id) and to derive the key that hashes recovery codes. Store it in the secrets manager, never in the repo.
+If it is missing or malformed, enrollment and 2FA sign-in fail closed with an error; it is never echoed.
+**Rotating or losing this key invalidates all existing 2FA enrollments** — affected users must be re-enrolled
+(delete their `user_totp` / `user_recovery_codes` rows after verifying their identity).
+
 ### `NEXTAUTH_ROTATION_GRACE_HOURS`
 
 | | |
@@ -859,6 +874,7 @@ NEXTAUTH_SECRET="$NEXTAUTH_SECRET" npm run secrets:validate
 | `NEXTAUTH_URL` | ✅ | Server | — |
 | `NEXTAUTH_SECRET` | ✅ | Server | — |
 | `NEXTAUTH_SECRET_PREVIOUS` | No | Server | — |
+| `TOTP_ENCRYPTION_KEY` | For 2FA | Server | — |
 | `NEXTAUTH_ROTATION_GRACE_HOURS` | No | Server | `24` |
 | `CSRF_SECRET` | ✅ | Server | — |
 | `DATABASE_URL` | ✅ | Server | — |

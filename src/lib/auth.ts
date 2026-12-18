@@ -10,6 +10,11 @@ import { createHash } from "crypto";
 import { normalizePhone } from "@/lib/phone";
 import { verifyOtp } from "@/lib/otp";
 import { verifyAuthentication } from "@/lib/webauthn";
+import {
+  completeLoginChallenge,
+  createLoginChallenge,
+  isTwoFactorEnabled,
+} from "@/server/services/two-factor.service";
 import { serviceLogger } from "@/lib/logger";
 import {
   jwtRotationOptions,
@@ -58,6 +63,28 @@ async function handleDeviceCheck(
       "UPDATE known_devices SET last_seen_at = NOW() WHERE user_id = $1 AND fingerprint = $2",
       [userId, fingerprint]
     );
+  }
+}
+
+/** Prefix of the error thrown after the SMS OTP when a TOTP code is still required (issue #635). */
+export const TWO_FACTOR_REQUIRED_PREFIX = "TWO_FACTOR_REQUIRED:";
+
+type AuthUser = { id: string; phone: string; name: string };
+
+/** Runs the new-device check for a fully authenticated user; never blocks sign-in. */
+async function runDeviceCheck(user: AuthUser): Promise<void> {
+  try {
+    const reqHeaders = await headers();
+    const ua = reqHeaders.get("user-agent") ?? "";
+    const lang = reqHeaders.get("accept-language") ?? "";
+    const enc = reqHeaders.get("accept-encoding") ?? "";
+    const ip = reqHeaders.get("x-forwarded-for")?.split(",")[0].trim() ?? "unknown";
+    const fingerprint = fingerprintFromHeaders(ua, lang, enc);
+
+    await handleDeviceCheck(user.id, user.phone, fingerprint, ip);
+  } catch (err) {
+    // Never block login due to device-check errors
+    log.error({ err }, "device check error");
   }
 }
 
@@ -126,21 +153,47 @@ export const authOptions: NextAuthOptions = {
         if (rows.length === 0) return null;
         const user = rows[0];
 
-        // Device fingerprint check
-        try {
-          const reqHeaders = await headers();
-          const ua = reqHeaders.get("user-agent") ?? "";
-          const lang = reqHeaders.get("accept-language") ?? "";
-          const enc = reqHeaders.get("accept-encoding") ?? "";
-          const ip = reqHeaders.get("x-forwarded-for")?.split(",")[0].trim() ?? "unknown";
-          const fingerprint = fingerprintFromHeaders(ua, lang, enc);
-
-          await handleDeviceCheck(user.id, user.phone, fingerprint, ip);
-        } catch (err) {
-          // Never block login due to device-check errors
-          log.error({ err }, "device check error");
+        // Issue #635 — accounts with TOTP enabled need a second factor before a
+        // session is issued. The SMS OTP is already consumed, so hand back a
+        // short-lived challenge token the client exchanges (with the TOTP or a
+        // recovery code) via the "totp" provider below.
+        if (await isTwoFactorEnabled(user.id)) {
+          const challenge = await createLoginChallenge(user.id);
+          throw new Error(`${TWO_FACTOR_REQUIRED_PREFIX}${challenge}`);
         }
 
+        await runDeviceCheck(user);
+
+        return user;
+      },
+    }),
+    // Issue #635 — second step of login for accounts with TOTP 2FA enabled.
+    CredentialsProvider({
+      id: "totp",
+      name: "Authenticator code",
+      credentials: {
+        challenge: { label: "Challenge", type: "text" },
+        code: { label: "Code", type: "text" },
+      },
+      async authorize(credentials) {
+        if (!credentials?.challenge || !credentials?.code) return null;
+
+        const result = await completeLoginChallenge(credentials.challenge, credentials.code);
+        if (!result.ok) {
+          // Stable, non-revealing messages the login page maps to copy.
+          if (result.reason === "locked") throw new Error("TWO_FACTOR_LOCKED");
+          if (result.reason === "invalid_challenge") throw new Error("TWO_FACTOR_EXPIRED");
+          throw new Error("TWO_FACTOR_INVALID");
+        }
+
+        const { rows } = await pool.query<AuthUser>(
+          "SELECT id, phone, name FROM users WHERE id = $1",
+          [result.userId]
+        );
+        const user = rows[0];
+        if (!user) return null;
+
+        await runDeviceCheck(user);
         return user;
       },
     }),

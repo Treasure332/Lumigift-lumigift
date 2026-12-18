@@ -15,6 +15,7 @@
  */
 
 import { useState, useEffect, useCallback } from "react";
+import { NotificationListSkeleton } from "@/components/notifications/NotificationListSkeleton";
 import styles from "./page.module.css";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -63,20 +64,6 @@ const TYPE_LABELS: Record<string, string> = {
 
 function getTypeLabel(type: string): string {
   return TYPE_LABELS[type] ?? type;
-}
-
-// ─── Skeleton ─────────────────────────────────────────────────────────────────
-
-function NotificationSkeleton() {
-  return (
-    <li className={`${styles.item} ${styles.skeleton}`} aria-hidden="true">
-      <div className={styles.skeletonBadge} />
-      <div className={styles.skeletonBody}>
-        <div className={styles.skeletonLine} />
-        <div className={`${styles.skeletonLine} ${styles.skeletonLineShort}`} />
-      </div>
-    </li>
-  );
 }
 
 // ─── Page ─────────────────────────────────────────────────────────────────────
@@ -211,12 +198,11 @@ export default function NotificationsPage() {
 
         {/* ── Loading skeleton ─────────────────────────────────────────── */}
         {loading && (
-          <ul className={styles.list} aria-label="Loading notifications" aria-busy="true">
-            {Array.from({ length: 5 }).map((_, i) => (
-              // eslint-disable-next-line react/no-array-index-key
-              <NotificationSkeleton key={i} />
-            ))}
-          </ul>
+          <NotificationListSkeleton
+            count={5}
+            listClassName={styles.list}
+            itemClassName={styles.item}
+          />
         )}
 
         {/* ── Empty state ───────────────────────────────────────────────── */}

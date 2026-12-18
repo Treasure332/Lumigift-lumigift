@@ -4,7 +4,7 @@ This runbook provides procedures for handling common production incidents in Lum
 
 ## General Guidelines
 
-- **Alert Channels**: Incidents are alerted via PagerDuty (Sentry and CloudWatch integrations), Vercel monitoring, or manual reports
+- **Alert Channels**: Incidents are alerted via PagerDuty (Sentry, uptime monitor and CloudWatch integrations — see [On-Call & Escalation](#on-call--escalation)), Vercel monitoring, or manual reports
 - **Response Times**:
   - P0 (Critical): <15 minutes
   - P1 (High): <1 hour
@@ -13,6 +13,114 @@ This runbook provides procedures for handling common production incidents in Lum
 - **Post-Mortem**: Conduct blameless post-mortem for all P0/P1 incidents
 - **Logs Dashboard**: Grafana Explore (Loki) at `${GRAFANA_URL}/explore` — see [Log Aggregation](#log-aggregation)
 - **SLO Dashboard**: Grafana SLO overview (availability, p95 latency, payment success rate, error-budget burn rate) at `${GRAFANA_URL}/d/lumigift-slo` — see [SLO Dashboards](./slo-dashboards.md)
+
+## On-Call & Escalation
+
+Lumigift pages humans through **PagerDuty**. This section is the source of truth for how alerts reach the
+on-call engineer and what happens when nobody responds. The PagerDuty objects below can be created by hand or
+with the Terraform template in [`infra/pagerduty/`](../../infra/pagerduty/README.md).
+
+### PagerDuty service
+
+| Setting              | Value                                                                                              |
+| -------------------- | -------------------------------------------------------------------------------------------------- |
+| Service name         | **Lumigift Production**                                                                            |
+| Escalation policy    | **Lumigift Production — Primary → Secondary → Engineering Lead** (see below)                       |
+| Urgency              | High urgency for P0/P1, low urgency for P2 (low urgency never wakes anyone; it notifies in-app/email) |
+| Auto-resolve         | Off for uptime/Sentry events (resolved by a human after verification); on only for synthetic tests |
+| Runbook link         | `https://github.com/<org>/lumigift/blob/main/docs/ops/runbook.md` (see [PagerDuty Link](#pagerduty-link)) |
+| Related service      | **Lumigift Payments** (payment reconciliation alerts, see [Alert routing](#alert-routing-pagerduty--sentry)) |
+
+### On-call rotation
+
+- **Minimum of 2 engineers** are in the rotation at all times: one **primary** and one **secondary**. A rotation
+  with fewer than 2 people is not valid — add a second engineer before removing anyone.
+- Schedule: weekly rotation, handover **Monday 10:00 (Africa/Lagos)**. The outgoing primary becomes the
+  secondary for the following week so context is always shared.
+- Overrides (leave, illness, holidays) are created in PagerDuty at least 48 hours ahead; the engineer taking the
+  override must confirm in `#ops-alerts`.
+- Every on-call engineer must have: PagerDuty mobile app with critical-alert bypass enabled, a phone number
+  verified for SMS/voice, VPN/dashboard access (Vercel, Sentry, Grafana, cloud console) and a charged laptop.
+- The engineering lead is the final escalation target and is **not** counted towards the 2-engineer minimum.
+
+### Escalation policy (5 min acknowledge / 10 min escalate)
+
+| Time since incident triggered | Action                                                                                          |
+| ----------------------------- | ----------------------------------------------------------------------------------------------- |
+| T+0                           | **Primary** on-call is notified (push, then SMS, then phone call per their notification rules)   |
+| T+5 min                       | Not acknowledged → primary is **re-notified** (SMS + phone call). The ack target is **5 minutes** |
+| T+10 min                      | Still not acknowledged → **escalate to Secondary** on-call                                       |
+| T+20 min                      | Still not acknowledged → escalate to the **Engineering Lead**; the policy then repeats once       |
+
+- The service acknowledgement timeout is **5 minutes**: an incident that was acknowledged but not resolved
+  re-triggers after 5 minutes of silence so nothing is silently dropped.
+- Acknowledging means "I am looking at it now", not "I have seen it". Post the incident in `#incidents` within
+  15 minutes of acknowledging a P0/P1.
+- Hand over explicitly (PagerDuty *Reassign* + a note in `#incidents`) if you cannot continue.
+
+### Alert routing and severity
+
+| Source                                              | Condition                                                         | Severity | PagerDuty urgency | Notes                                                  |
+| --------------------------------------------------- | ----------------------------------------------------------------- | -------- | ----------------- | ------------------------------------------------------ |
+| Uptime monitor (BetterUptime) `/api/health`         | 2 consecutive failures                                            | **P0**   | High              | See [Uptime Monitoring](./uptime-monitoring.md)        |
+| Uptime monitor `/api/health/ready`                  | 2 consecutive failures                                            | **P1**   | High              | Dependency (DB/Redis) not ready                        |
+| Uptime monitor Stellar Horizon / Soroban RPC        | 2 consecutive failures                                            | **P1**   | High              | Escalate to the Stellar degradation procedure          |
+| Sentry — `level:fatal` or error rate spike          | New issue in production affecting payments/escrow/auth             | **P0**   | High              | Routed via the Sentry PagerDuty integration            |
+| Sentry — `PaymentReconciliationMismatch`            | Any occurrence                                                    | **P1**   | High              | Service **Lumigift Payments**                          |
+| Sentry — other production errors                    | Regressions, elevated but non-critical error rate                  | **P2**   | Low               | Triaged during business hours                          |
+| Cron monitoring                                     | `unlock` missed > 5 min, `index-events` missed > 15 min            | **P0**   | High              | See [Cron monitoring](./cron-monitoring.md)            |
+| Cron monitoring                                     | `reconcile` missed > 12 h, `expire`/`occasion-reminders` > 48 h    | **P1**   | High              |                                                        |
+| Database backups (CloudWatch → SNS)                 | Backup failure / low storage                                      | **P1**   | High              | See [Database backups](./database-backup.md)           |
+
+Response targets follow the [General Guidelines](#general-guidelines): P0 < 15 minutes, P1 < 1 hour, P2 < 4 hours.
+Acknowledgement (5 minutes) is faster than response because it only means the engineer has taken ownership.
+
+**Wiring:**
+
+- **Sentry → PagerDuty**: in Sentry *Settings → Integrations → PagerDuty*, add the *Lumigift Production* service
+  and create alert rules that map `fatal`/critical-tagged issues to it (P0) and `error` rate alerts to the
+  low-urgency path (P2). Add `environment:production` as a filter so staging never pages.
+- **Uptime → PagerDuty**: in BetterUptime *Integrations → PagerDuty*, add the *Lumigift Production* integration
+  key and attach it to the `/api/health`, `/api/health/ready`, Horizon and Soroban monitors. Keep the existing
+  Slack `#incidents` notification as a secondary channel.
+- Keep the integration keys in the secrets manager (never in the repo). If PagerDuty itself is unavailable,
+  Sentry and BetterUptime email alerts to the on-call distribution list are the fallback.
+
+### Verify the setup (test alert)
+
+Run this after creating or changing the service, the rotation or an integration, and at the start of every
+rotation handover:
+
+1. Confirm the schedule shows **at least 2 engineers** for the next 4 weeks and no coverage gaps
+   (PagerDuty *People → On-Call Schedules*).
+2. Trigger a **test incident** from the service page (*Create test incident*) or send an event:
+
+   ```bash
+   curl -sS -X POST https://events.pagerduty.com/v2/enqueue \
+     -H "Content-Type: application/json" \
+     -d '{
+       "routing_key": "<EVENTS_V2_INTEGRATION_KEY>",
+       "event_action": "trigger",
+       "payload": {
+         "summary": "[TEST] Lumigift on-call verification — please acknowledge",
+         "source": "runbook-verification",
+         "severity": "info"
+       }
+     }'
+   ```
+
+3. Verify the **primary** receives the page within 1 minute and **acknowledges within 5 minutes**.
+4. Let one test incident go unacknowledged and verify it **escalates to the secondary after 10 minutes**
+   (use the policy's test mode or a throw-away copy of the policy with the same delays).
+5. Trigger a **Sentry test event** (*Alert rule → Send test notification*) and a **BetterUptime test alert**
+   (*Integration → Test*) and confirm both create an incident on the *Lumigift Production* service.
+6. Resolve all test incidents and record the result in the sign-off table below.
+
+### On-call setup sign-off
+
+| Date      | Verified by | Rotation size (≥ 2) | Ack (≤ 5 min) | Escalation (10 min) | Sentry test | Uptime test |
+| --------- | ----------- | ------------------- | ------------- | ------------------- | ----------- | ----------- |
+| _pending_ | —           | —                   | —             | —                   | —           | —           |
 
 ## Database Connection Failure
 

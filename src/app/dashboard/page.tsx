@@ -7,6 +7,7 @@ import Link from "next/link";
 import { VirtualGiftList } from "@/components/gift/VirtualGiftList";
 import { GiftCardSkeleton } from "@/components/gift/GiftCardSkeleton";
 import { OfflineBanner } from "@/components/ui/OfflineBanner";
+import { AnalyticsSkeleton } from "./DashboardSkeletons";
 import styles from "./page.module.css";
 import type { ApiResponse } from "@/types";
 import type { GiftAnalytics, GiftPage } from "@/server/services/gift.service";
@@ -244,9 +245,7 @@ export default function DashboardPage() {
           </div>
 
           {analyticsStatus === "pending" ? (
-            <p className={styles.analyticsMessage} role="status" aria-busy="true">
-              Loading gift analytics…
-            </p>
+            <AnalyticsSkeleton />
           ) : analyticsStatus === "error" ? (
             <div className={styles.analyticsError} role="alert">
               <p>Gift analytics could not be loaded.</p>

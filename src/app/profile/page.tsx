@@ -3,6 +3,7 @@
 import { useState, useCallback, useId } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAuthGuard } from "@/hooks/useAuthGuard";
+import { TwoFactorSettings } from "@/components/security/TwoFactorSettings";
 import type { ApiResponse } from "@/types";
 import styles from "./page.module.css";
 
@@ -329,6 +330,9 @@ export default function ProfilePage() {
             )}
           </dl>
         </section>
+
+        {/* ── Two-factor authentication (issue #635) ──────────────────────── */}
+        <TwoFactorSettings />
 
         {/* ── Notification preferences ─────────────────────────────────────── */}
         <section className={styles.section} aria-labelledby="profile-prefs-heading">

@@ -1,0 +1,52 @@
+/* Mirrors the recipient gift page: <main> (480px) containing one GiftCard. */
+.main {
+  max-width: 480px;
+  margin: 4rem auto;
+  padding: 0 clamp(1rem, 4vw, 1.5rem);
+}
+
+.banner {
+  margin-bottom: var(--space-4);
+}
+
+.card {
+  background-color: var(--color-bg-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  padding: clamp(var(--space-3), 4vw, var(--space-6));
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  /* Reserve roughly the height of a loaded gift card to limit layout shift. */
+  min-height: 360px;
+  box-sizing: border-box;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.titleBlock {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex: 1;
+  min-width: 0;
+}
+
+.titleText {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  flex: 1;
+  min-width: 0;
+}
+
+.lines {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}

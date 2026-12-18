@@ -6,7 +6,8 @@
     "home_label": "Ile Lumigift",
     "main_navigation": "Lilọ kiri akọkọ",
     "language_selector": "Ede",
-    "select_language": "Yan ede"
+    "select_language": "Yan ede",
+    "pending_claims": "{count} ẹbun tí ń dúró láti gbà"
   },
   "home": {
     "badge": "Ti a ṣe pẹlu Stellar & USDC",

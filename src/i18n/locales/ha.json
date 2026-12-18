@@ -6,7 +6,8 @@
     "home_label": "Lumigift gida",
     "main_navigation": "Babban kewayawa",
     "language_selector": "Yare",
-    "select_language": "Zaɓi yare"
+    "select_language": "Zaɓi yare",
+    "pending_claims": "{count} kyaututtuka da ake jira a karɓa"
   },
   "home": {
     "badge": "An gina shi da Stellar da USDC",
