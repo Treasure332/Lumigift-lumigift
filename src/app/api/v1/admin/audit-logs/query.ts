@@ -9,6 +9,10 @@ const AUDIT_EVENT_TYPES: readonly AuditEventType[] = [
   "gift_cancelled",
   "payment_failed",
   "gift_refunded",
+  "moderation_report_dismissed",
+  "moderation_sender_warned",
+  "moderation_gift_cancelled",
+  "moderation_sender_banned",
 ];
 
 function parseIntegerParam(value: string | null, defaultValue: number): number | null {

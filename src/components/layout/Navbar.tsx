@@ -11,6 +11,7 @@ import styles from "./Navbar.module.css";
 
 const NAV_HREFS = [
   { href: "/send", labelKey: "nav.send_gift" as const },
+  { href: "/discover", labelKey: "nav.discover" as const },
   { href: "/dashboard", labelKey: "nav.dashboard" as const },
 ];
 
@@ -67,12 +68,7 @@ export function Navbar() {
         aria-label="Main navigation"
         onKeyDown={handleKeyDown}
       >
-        <Link
-          href="/"
-          className={styles.logo}
-          aria-label="Lumigift home"
-          onClick={handleLinkClick}
-        >
+        <Link href="/" className={styles.logo} aria-label="Lumigift home" onClick={handleLinkClick}>
           <span className={styles.logoMark}>Z</span>
           <span className={styles.logoText}>Lumigift</span>
         </Link>

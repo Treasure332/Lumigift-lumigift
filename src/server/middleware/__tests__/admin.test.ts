@@ -57,7 +57,9 @@ describe("requireAdmin", () => {
       status: 403,
       body: { success: false, error: "Forbidden", code: "FORBIDDEN" },
     });
-    expect(mockedQuery).toHaveBeenCalledWith("SELECT role FROM users WHERE id = $1", ["user-1"]);
+    expect(mockedQuery).toHaveBeenCalledWith("SELECT role, is_banned FROM users WHERE id = $1", [
+      "user-1",
+    ]);
   });
 
   it("returns the user ID for an explicit admin role", async () => {

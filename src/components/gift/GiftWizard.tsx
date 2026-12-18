@@ -99,6 +99,7 @@ export function GiftWizard() {
       recipientIsRegistered: false,
       recipientName: "",
       recipientEmail: "",
+      isPublic: draft?.isPublic ?? false,
       amountNgn: undefined,
       message: "",
       unlockAt: "",
@@ -136,6 +137,7 @@ export function GiftWizard() {
       recipientIsRegistered: false,
       recipientName: draft.recipientName ?? "",
       recipientEmail: draft.recipientEmail ?? "",
+      isPublic: draft.isPublic ?? false,
       amountNgn: draft.amountNgn,
       message: draft.message ?? "",
       unlockAt: draft.unlockAt ?? "",
@@ -158,6 +160,7 @@ export function GiftWizard() {
       step: targetStep,
       recipientName: values.recipientName,
       recipientEmail: values.recipientEmail,
+      isPublic: values.isPublic,
       amountNgn: values.amountNgn,
       message: values.message,
       unlockAt: values.unlockAt,
@@ -178,6 +181,7 @@ export function GiftWizard() {
       recipientIsRegistered: false,
       recipientName: "",
       recipientEmail: "",
+      isPublic: false,
       amountNgn: undefined,
       message: "",
       unlockAt: "",
@@ -473,6 +477,23 @@ export function GiftWizard() {
                 <span className={styles.providerMeta}>
                   Card, Apple Pay or Google Pay. Charged in USD at the locked exchange rate · 2.9% +
                   $0.30 fee. Pay securely on this page.
+                </span>
+              </span>
+            </label>
+          </fieldset>
+
+          <fieldset className={styles.providerGroup}>
+            <legend className={styles.stepTitle}>Public discovery</legend>
+            <label className={styles.providerOption}>
+              <input
+                type="checkbox"
+                {...register("isPublic", { onChange: () => persistDraft(STEP_REVIEW) })}
+              />
+              <span>
+                <span className={styles.providerLabel}>Show this gift on Discover</span>
+                <span className={styles.providerMeta}>
+                  Off by default. When enabled, the gift amount, occasion theme, and unlock date
+                  appear publicly. Recipient details and your personal message stay private.
                 </span>
               </span>
             </label>

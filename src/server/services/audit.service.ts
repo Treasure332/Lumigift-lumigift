@@ -22,7 +22,12 @@ export type AuditEventType =
   | "support_case_unassigned"
   | "support_case_reassigned"
   // Duplicate registration attempt (Issue #522)
-  | "registration_duplicate_attempt";
+  | "registration_duplicate_attempt"
+  // Gift moderation
+  | "moderation_report_dismissed"
+  | "moderation_sender_warned"
+  | "moderation_gift_cancelled"
+  | "moderation_sender_banned";
 
 export interface AuditLogEntry {
   eventType: AuditEventType;

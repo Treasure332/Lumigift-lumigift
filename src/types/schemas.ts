@@ -50,6 +50,7 @@ export const createGiftSchema = z.strictObject({
   recipientIsRegistered: z.boolean().default(false),
   recipientEmail: z.string().email("Enter a valid email address").optional(),
   themeId: z.enum(GIFT_THEME_IDS).optional(),
+  isPublic: z.boolean().optional(),
 });
 
 export const verifyOtpSchema = z.strictObject({

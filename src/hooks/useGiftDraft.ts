@@ -32,6 +32,7 @@ export interface GiftDraft {
   message?: string;
   unlockAt?: string;
   templateId?: string;
+  isPublic?: boolean;
   /** Selected payment provider — not sensitive, just the user's choice */
   paymentProvider?: "paystack" | "stripe";
 }

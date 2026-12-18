@@ -56,6 +56,7 @@ export interface CreateGiftDbInput {
   message?: string;
   mediaUrl?: string;
   themeId?: string;
+  isPublic?: boolean;
   unlockAt: Date;
   /** Payment provider used for this gift */
   provider?: "paystack" | "stripe";
@@ -78,6 +79,7 @@ export interface GiftDbRow {
   message: string | null;
   media_url: string | null;
   theme_id?: string | null;
+  is_public?: boolean;
   unlock_at: Date;
   status: GiftStatus;
   contract_id: string | null;
@@ -103,6 +105,7 @@ export function rowToGift(row: GiftDbRow): Gift {
     message: row.message ?? undefined,
     mediaUrl: row.media_url ?? undefined,
     themeId: row.theme_id ?? undefined,
+    isPublic: row.is_public ?? false,
     unlockAt: new Date(row.unlock_at),
     status: row.status,
     contractId: row.contract_id ?? undefined,
@@ -161,11 +164,11 @@ export async function persistGiftWithPaymentRef(input: CreateGiftDbInput): Promi
       `INSERT INTO gifts (
           id, sender_id, recipient_phone_hash, recipient_name, recipient_email,
           amount_ngn, amount_usdc, message, media_url, unlock_at,
-          theme_id, payment_currency, payment_amount, status, created_at, updated_at
+          theme_id, is_public, payment_currency, payment_amount, status, created_at, updated_at
         ) VALUES (
           $1, $2, $3, $4, $5,
           $6, $7, $8, $9, $10,
-          $11, $12, $13, 'pending_payment', NOW(), NOW()
+          $11, $12, $13, $14, 'pending_payment', NOW(), NOW()
         )
         RETURNING *`,
       [
@@ -180,6 +183,7 @@ export async function persistGiftWithPaymentRef(input: CreateGiftDbInput): Promi
         input.mediaUrl ?? null,
         input.unlockAt,
         input.themeId ?? null,
+        input.isPublic ?? false,
         input.paymentCurrency ?? "ngn",
         input.paymentAmount ?? null,
       ]
@@ -375,7 +379,10 @@ export async function findGiftByContractId(contractId: string): Promise<Gift | n
  * @param since - Lower bound (inclusive) on `created_at`.
  * @returns Total amount in NGN (0 when no rows match).
  */
-export async function sumGiftAmountNgnBySenderSince(senderId: string, since: Date): Promise<number> {
+export async function sumGiftAmountNgnBySenderSince(
+  senderId: string,
+  since: Date
+): Promise<number> {
   const { rows } = await readPool.query<{ total: string | null }>(
     `SELECT COALESCE(SUM(amount_ngn), 0) AS total
        FROM gifts

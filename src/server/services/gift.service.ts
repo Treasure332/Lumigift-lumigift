@@ -108,7 +108,6 @@ export function hashPhone(phone: string): string {
   return createHash("sha256").update(phone).digest("hex");
 }
 
-
 /**
  * Creates a new gift record and initializes a Paystack payment session.
  *
@@ -177,6 +176,7 @@ export async function createGift(
     amountUsdc,
     message: sanitizedMessage,
     themeId: input.themeId,
+    isPublic: input.isPublic,
     unlockAt: new Date(input.unlockAt),
     provider: "paystack",
     paymentReference,

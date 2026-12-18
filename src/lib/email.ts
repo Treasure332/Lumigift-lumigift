@@ -140,13 +140,72 @@ export async function sendClaimConfirmationEmail(to: string, data: GiftEmailData
   });
 }
 
+export type ModerationNoticeAction = "approved" | "warned" | "cancelled" | "banned";
+
+function escapeEmailHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (character) => {
+    const entities: Record<string, string> = {
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;",
+    };
+    return entities[character];
+  });
+}
+
+export async function sendModerationNoticeEmail(
+  to: string,
+  senderName: string,
+  action: ModerationNoticeAction
+): Promise<void> {
+  const notices: Record<ModerationNoticeAction, { subject: string; message: string }> = {
+    approved: {
+      subject: "A Lumigift report was reviewed",
+      message:
+        "A report involving one of your gifts was reviewed and dismissed. No action was taken on the gift.",
+    },
+    warned: {
+      subject: "Important notice about your Lumigift account",
+      message:
+        "We received a report about a gift you sent. Please make sure your gifts and messages follow our community guidelines.",
+    },
+    cancelled: {
+      subject: "A Lumigift gift was cancelled",
+      message:
+        "A gift you sent was cancelled following a moderation review. If a payment was captured, its refund will be processed according to our cancellation policy.",
+    },
+    banned: {
+      subject: "Your Lumigift account has been suspended",
+      message:
+        "Your Lumigift account has been suspended following a moderation review. Contact support if you believe this was a mistake.",
+    },
+  };
+  const notice = notices[action];
+  const safeName = escapeEmailHtml(senderName || "there");
+  const body = `<p>Hi ${safeName},</p><p>${notice.message}</p><p>If you have questions, please contact Lumigift support.</p>`;
+  const { error } = await getResend().emails.send({
+    from: FROM,
+    to,
+    subject: notice.subject,
+    html: baseTemplate(notice.subject, body),
+  });
+  if (error) {
+    throw new Error(`Moderation notification email failed: ${error.message}`);
+  }
+}
+
 export interface ReferralCreditEmailData {
   referrerName: string;
   rewardAmountNgn: number;
   referredName?: string;
 }
 
-export async function sendReferralCreditEmail(to: string, data: ReferralCreditEmailData): Promise<void> {
+export async function sendReferralCreditEmail(
+  to: string,
+  data: ReferralCreditEmailData
+): Promise<void> {
   const body = `
     <p>Hi ${data.referrerName},</p>
     <p>Great news — your referral reward has been credited! 🎉</p>

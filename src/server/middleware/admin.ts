@@ -22,10 +22,11 @@ export async function requireAdmin(): Promise<{ userId: string } | NextResponse<
     );
   }
 
-  const result = await pool.query<{ role: string }>("SELECT role FROM users WHERE id = $1", [
-    userId,
-  ]);
-  if (result.rows[0]?.role !== "admin") {
+  const result = await pool.query<{ role: string; is_banned: boolean }>(
+    "SELECT role, is_banned FROM users WHERE id = $1",
+    [userId]
+  );
+  if (result.rows[0]?.role !== "admin" || result.rows[0]?.is_banned) {
     return NextResponse.json<ApiError>(
       { success: false, error: "Forbidden", code: "FORBIDDEN" },
       { status: 403 }

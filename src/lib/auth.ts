@@ -119,11 +119,13 @@ export const authOptions: NextAuthOptions = {
           throw new Error(result.message);
         }
 
-        const { rows } = await pool.query<{ id: string; phone: string; name: string }>(
-          "SELECT id, phone, name FROM users WHERE phone = $1",
-          [phone]
-        );
-        if (rows.length === 0) return null;
+        const { rows } = await pool.query<{
+          id: string;
+          phone: string;
+          name: string;
+          is_banned: boolean;
+        }>("SELECT id, phone, name, is_banned FROM users WHERE phone = $1", [phone]);
+        if (rows.length === 0 || rows[0].is_banned) return null;
         const user = rows[0];
 
         // Device fingerprint check
@@ -156,12 +158,14 @@ export const authOptions: NextAuthOptions = {
         const phone = credentials?.phone ? normalizePhone(credentials.phone) : null;
         if (!phone || !credentials?.response) return null;
 
-        const { rows } = await pool.query<{ id: string; phone: string; name: string }>(
-          "SELECT id, phone, name FROM users WHERE phone = $1",
-          [phone]
-        );
+        const { rows } = await pool.query<{
+          id: string;
+          phone: string;
+          name: string;
+          is_banned: boolean;
+        }>("SELECT id, phone, name, is_banned FROM users WHERE phone = $1", [phone]);
         const user = rows[0];
-        if (!user) return null;
+        if (!user || user.is_banned) return null;
 
         try {
           const verified = await verifyAuthentication(user.id, JSON.parse(credentials.response));
@@ -182,6 +186,12 @@ export const authOptions: NextAuthOptions = {
         token.refreshJti = await issueRefreshToken(token.id as string);
         return token;
       }
+
+      const { rows } = await pool.query<{ is_banned: boolean }>(
+        "SELECT is_banned FROM users WHERE id = $1",
+        [token.id]
+      );
+      if (rows.length === 0 || rows[0].is_banned) return null;
 
       // Subsequent calls are access-token refreshes. Rotate the refresh token:
       // reject reuse of a denylisted jti, otherwise denylist the old jti for its
