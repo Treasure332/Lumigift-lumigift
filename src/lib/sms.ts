@@ -14,6 +14,120 @@ type TermiiResponse = {
 };
 
 /**
+ * Supported locales for SMS notification templates.
+ * `en` is the baseline; `ha` (Hausa, issue #628) and `yo` (Yoruba, issue #715)
+ * are the two largest user bases in Nigeria.
+ */
+export type SmsLocale = "en" | "ha" | "yo";
+
+const DEFAULT_LOCALE: SmsLocale = "en";
+
+/**
+ * Locale-aware SMS template map. Each template is a function receiving the
+ * interpolation values for that message and returning the final SMS body.
+ */
+const smsTemplates = {
+  newDeviceAlert: {
+    en: ({ time, country, reportUrl }: { time: string; country: string; reportUrl: string }) =>
+      `Lumigift: New login detected on your account.\n` +
+      `Time: ${time}\nLocation: ${country}\n` +
+      `Not you? Report it: ${reportUrl}`,
+    ha: ({ time, country, reportUrl }: { time: string; country: string; reportUrl: string }) =>
+      `Lumigift: An gano sabon shiga a asusunka.\n` +
+      `Lokaci: ${time}\nWuri: ${country}\n` +
+      `Ba kai ba? Kai rahoto: ${reportUrl}`,
+    yo: ({ time, country, reportUrl }: { time: string; country: string; reportUrl: string }) =>
+      `Lumigift: A ti ri wiwọle tuntun si akọọlẹ rẹ.\n` +
+      `Akoko: ${time}\nIbi: ${country}\n` +
+      `Kii ṣe iwọ? Jabo rẹ: ${reportUrl}`,
+  },
+  otp: {
+    en: ({ otp }: { otp: string }) =>
+      `Your Lumigift verification code is: ${otp}. Valid for 10 minutes.`,
+    ha: ({ otp }: { otp: string }) =>
+      `Lambar tabbatarwa ta Lumigift ɗinka ita ce: ${otp}. Tana aiki na minti 10.`,
+    yo: ({ otp }: { otp: string }) =>
+      `Koodu ìmúdájú Lumigift rẹ ni: ${otp}. Ó wúlò fún ìṣẹ́jú 10.`,
+  },
+  giftInvitation: {
+    en: ({ senderName, claimLink }: { senderName: string; claimLink: string }) =>
+      `${senderName} sent you a gift on Lumigift! 🎁\n` +
+      `Register to claim it: ${claimLink}\n` +
+      `Valid for 30 days.`,
+    ha: ({ senderName, claimLink }: { senderName: string; claimLink: string }) =>
+      `${senderName} ya aika maka da kyauta a Lumigift! 🎁\n` +
+      `Yi rijista don karɓarta: ${claimLink}\n` +
+      `Tana aiki na kwanaki 30.`,
+    yo: ({ senderName, claimLink }: { senderName: string; claimLink: string }) =>
+      `${senderName} fi ránṣẹ́ ẹ̀bùn kan sí ọ lórí Lumigift! 🎁\n` +
+      `Forúkọsílẹ̀ láti gbà á: ${claimLink}\n` +
+      `Ó wúlò fún ọjọ́ 30.`,
+  },
+  giftClaimedAlert: {
+    en: ({ recipientName, amountUsdc }: { recipientName: string; amountUsdc: string }) =>
+      `Lumigift: 🎉 ${recipientName} just claimed your ${amountUsdc} USDC gift!`,
+    ha: ({ recipientName, amountUsdc }: { recipientName: string; amountUsdc: string }) =>
+      `Lumigift: 🎉 ${recipientName} ya karɓi kyautar ${amountUsdc} USDC ɗinka yanzu!`,
+    yo: ({ recipientName, amountUsdc }: { recipientName: string; amountUsdc: string }) =>
+      `Lumigift: 🎉 ${recipientName} ṣẹ̀ṣẹ̀ gba ẹ̀bùn ${amountUsdc} USDC rẹ!`,
+  },
+  giftFundedAlert: {
+    en: ({ amountUsdc }: { amountUsdc: string }) =>
+      `Lumigift: 🎁 A ${amountUsdc} USDC gift has been funded for you! Open the app to claim it.`,
+    ha: ({ amountUsdc }: { amountUsdc: string }) =>
+      `Lumigift: 🎁 An saka kyautar ${amountUsdc} USDC maka! Buɗe manhajar don karɓarta.`,
+    yo: ({ amountUsdc }: { amountUsdc: string }) =>
+      `Lumigift: 🎁 A ti fi ẹ̀bùn ${amountUsdc} USDC pamọ́ fún ọ! Ṣí ìmúdájú app láti gbà á.`,
+  },
+  accountDeletionAlert: {
+    en: ({ cancelUrl }: { cancelUrl: string }) =>
+      `Lumigift: Your account is scheduled for deletion in 30 days. ` +
+      `Didn't mean to? Cancel here: ${cancelUrl}`,
+    ha: ({ cancelUrl }: { cancelUrl: string }) =>
+      `Lumigift: An shirya share asusunka cikin kwanaki 30. ` +
+      `Ba haka kake nufi ba? Soke nan: ${cancelUrl}`,
+    yo: ({ cancelUrl }: { cancelUrl: string }) =>
+      `Lumigift: A ti ṣètò láti pa akọọlẹ rẹ rẹ́ ní ọjọ́ 30. ` +
+      `Kò jẹ́ ohun tí o fẹ́? Fagilé níbí: ${cancelUrl}`,
+  },
+  expiryGraceReminder: {
+    en: ({ amountUsdc, refundDueAt, claimUrl }: { amountUsdc: string; refundDueAt: string; claimUrl: string }) =>
+      `Lumigift: Your ${amountUsdc} USDC gift has expired. 🎁\n` +
+      `Claim it before ${refundDueAt} or it will be refunded to the sender: ` +
+      `${claimUrl}`,
+    ha: ({ amountUsdc, refundDueAt, claimUrl }: { amountUsdc: string; refundDueAt: string; claimUrl: string }) =>
+      `Lumigift: Kyautar ${amountUsdc} USDC ɗinka ta ƙare. 🎁\n` +
+      `Karɓa kafin ${refundDueAt} in ba haka ba za a mayar wa mai aikawa: ` +
+      `${claimUrl}`,
+    yo: ({ amountUsdc, refundDueAt, claimUrl }: { amountUsdc: string; refundDueAt: string; claimUrl: string }) =>
+      `Lumigift: Ẹ̀bùn ${amountUsdc} USDC rẹ ti kọjá. 🎁\n` +
+      `Gbà á kí ó tó ${refundDueAt} tàbí a ó dá a padà fún olùránṣẹ́: ` +
+      `${claimUrl}`,
+  },
+  occasionReminder: {
+    en: ({ contactName, label, when, link }: { contactName: string; label: string; when: string; link: string }) =>
+      `Lumigift: ${contactName}'s ${label} is ${when}! 🎁\n` +
+      `Send a time-locked gift now: ${link}`,
+    ha: ({ contactName, label, when, link }: { contactName: string; label: string; when: string; link: string }) =>
+      `Lumigift: ${label} na ${contactName} yana ${when}! 🎁\n` +
+      `Aika kyautar da aka kulle lokaci yanzu: ${link}`,
+    yo: ({ contactName, label, when, link }: { contactName: string; label: string; when: string; link: string }) =>
+      `Lumigift: ${label} ti ${contactName} wà ní ${when}! 🎁\n` +
+      `Fi ẹ̀bùn tí a fi àkókò dè ránṣẹ́ báyìí: ${link}`,
+  },
+} as const;
+
+/**
+ * Resolves a locale to a supported SMS locale, falling back to `en`.
+ */
+function resolveLocale(locale?: string | null): SmsLocale {
+  if (locale === "ha" || locale === "yo" || locale === "en") {
+    return locale;
+  }
+  return DEFAULT_LOCALE;
+}
+
+/**
  * Circuit breaker state for Termii SMS deliveries.
  *
  * Opens after `maxFailures` consecutive failures within `windowMs`, then
@@ -165,20 +279,24 @@ async function sendWithRetry(payload: unknown): Promise<void> {
  * @param options.time - Human-readable timestamp of the login event (UTC string).
  * @param options.country - Country name resolved from the login IP address.
  * @param options.reportUrl - URL the user can visit to report a suspicious login.
+ * @param options.locale - Optional locale for the SMS template (defaults to `en`).
  * @returns Resolves when the SMS has been dispatched to Termii.
  * @throws If the Termii API returns a non-2xx response after retries.
  */
 export async function sendNewDeviceAlert(
   phone: string,
-  { time, country, reportUrl }: { time: string; country: string; reportUrl: string }
+  {
+    time,
+    country,
+    reportUrl,
+    locale,
+  }: { time: string; country: string; reportUrl: string; locale?: SmsLocale }
 ): Promise<void> {
+  const lang = resolveLocale(locale);
   await sendWithRetry({
     to: phone,
     from: serverConfig.termii.senderId,
-    sms:
-      `Lumigift: New login detected on your account.\n` +
-      `Time: ${time}\nLocation: ${country}\n` +
-      `Not you? Report it: ${reportUrl}`,
+    sms: smsTemplates.newDeviceAlert[lang]({ time, country, reportUrl }),
     type: "plain",
     channel: "generic",
     api_key: serverConfig.termii.apiKey,
@@ -190,17 +308,22 @@ export async function sendNewDeviceAlert(
  * and returns the generated OTP so the caller can persist it.
  *
  * @param phone - E.164-formatted destination phone number.
+ * @param locale - Optional locale for the SMS template (defaults to `en`).
  * @returns The 6-digit OTP string that was sent.
  * @throws If the Termii API returns a non-2xx response after retries.
  */
-export async function sendOtp(phone: string): Promise<string> {
+export async function sendOtp(
+  phone: string,
+  locale?: SmsLocale
+): Promise<string> {
   const otp = generateOtp();
   await storeOtp(phone, otp);
 
+  const lang = resolveLocale(locale);
   await sendWithRetry({
     to: phone,
     from: serverConfig.termii.senderId,
-    sms: `Your Lumigift verification code is: ${otp}. Valid for 10 minutes.`,
+    sms: smsTemplates.otp[lang]({ otp }),
     type: "plain",
     channel: "generic",
     api_key: serverConfig.termii.apiKey,
@@ -215,23 +338,23 @@ export async function sendOtp(phone: string): Promise<string> {
  * @param phone - E.164-formatted destination phone number.
  * @param invitationToken - The invitation token for the gift.
  * @param recipientName - The name of the person sending the gift.
+ * @param locale - Optional locale for the SMS template (defaults to `en`).
  * @returns Resolves when the SMS has been dispatched to Termii.
  * @throws If the Termii API returns a non-2xx response after retries.
  */
 export async function sendGiftInvitation(
   phone: string,
   invitationToken: string,
-  senderName: string
+  senderName: string,
+  locale?: SmsLocale
 ): Promise<void> {
   const claimLink = `${serverConfig.app.url}/auth/register?invitation=${encodeURIComponent(invitationToken)}`;
+  const lang = resolveLocale(locale);
 
   await sendWithRetry({
     to: phone,
     from: serverConfig.termii.senderId,
-    sms:
-      `${senderName} sent you a gift on Lumigift! ðŸŽ\n` +
-      `Register to claim it: ${claimLink}\n` +
-      `Valid for 30 days.`,
+    sms: smsTemplates.giftInvitation[lang]({ senderName, claimLink }),
     type: "plain",
     channel: "generic",
     api_key: serverConfig.termii.apiKey,
@@ -245,6 +368,7 @@ export async function sendGiftInvitation(
  * @param phone - E.164-formatted destination phone number.
  * @param amountUsdc - The gift amount in USDC.
  * @param refundDueAt - When the grace period ends and the refund is processed.
+ * @param locale - Optional locale for the SMS template (defaults to `en`).
  * @returns Resolves when the SMS has been dispatched to Termii.
  * @throws If the Termii API returns a non-2xx response.
  */
@@ -255,16 +379,19 @@ export async function sendGiftInvitation(
  * @param phone - E.164-formatted destination phone number (sender's).
  * @param recipientName - Display name of the recipient who claimed the gift.
  * @param amountUsdc - The gift amount in USDC.
+ * @param locale - Optional locale for the SMS template (defaults to `en`).
  */
 export async function sendGiftClaimedAlert(
   phone: string,
   recipientName: string,
-  amountUsdc: string
+  amountUsdc: string,
+  locale?: SmsLocale
 ): Promise<void> {
+  const lang = resolveLocale(locale);
   await termiiClient.post("/sms/send", {
     to: phone,
     from: serverConfig.termii.senderId,
-    sms: `Lumigift: 🎉 ${recipientName} just claimed your ${amountUsdc} USDC gift!`,
+    sms: smsTemplates.giftClaimedAlert[lang]({ recipientName, amountUsdc }),
     type: "plain",
     channel: "generic",
     api_key: serverConfig.termii.apiKey,
@@ -277,12 +404,18 @@ export async function sendGiftClaimedAlert(
  *
  * @param phone - E.164-formatted destination phone number (recipient's).
  * @param amountUsdc - The gift amount in USDC.
+ * @param locale - Optional locale for the SMS template (defaults to `en`).
  */
-export async function sendGiftFundedAlert(phone: string, amountUsdc: string): Promise<void> {
+export async function sendGiftFundedAlert(
+  phone: string,
+  amountUsdc: string,
+  locale?: SmsLocale
+): Promise<void> {
+  const lang = resolveLocale(locale);
   await termiiClient.post("/sms/send", {
     to: phone,
     from: serverConfig.termii.senderId,
-    sms: `Lumigift: 🎁 A ${amountUsdc} USDC gift has been funded for you! Open the app to claim it.`,
+    sms: smsTemplates.giftFundedAlert[lang]({ amountUsdc }),
     type: "plain",
     channel: "generic",
     api_key: serverConfig.termii.apiKey,
@@ -293,14 +426,19 @@ export async function sendGiftFundedAlert(phone: string, amountUsdc: string): Pr
  * Sent when a user requests account deletion (Issue #516). Gives them a
  * reactivation link to cancel the scheduled deletion within the 30-day
  * grace period.
+ *
+ * @param locale - Optional locale for the SMS template (defaults to `en`).
  */
-export async function sendAccountDeletionAlert(phone: string, cancelUrl: string): Promise<void> {
+export async function sendAccountDeletionAlert(
+  phone: string,
+  cancelUrl: string,
+  locale?: SmsLocale
+): Promise<void> {
+  const lang = resolveLocale(locale);
   await termiiClient.post("/sms/send", {
     to: phone,
     from: serverConfig.termii.senderId,
-    sms:
-      `Lumigift: Your account is scheduled for deletion in 30 days. ` +
-      `Didn't mean to? Cancel here: ${cancelUrl}`,
+    sms: smsTemplates.accountDeletionAlert[lang]({ cancelUrl }),
     type: "plain",
     channel: "generic",
     api_key: serverConfig.termii.apiKey,
@@ -310,15 +448,18 @@ export async function sendAccountDeletionAlert(phone: string, cancelUrl: string)
 export async function sendExpiryGraceReminder(
   phone: string,
   amountUsdc: string,
-  refundDueAt: Date
+  refundDueAt: Date,
+  locale?: SmsLocale
 ): Promise<void> {
+  const lang = resolveLocale(locale);
   await termiiClient.post("/sms/send", {
     to: phone,
     from: serverConfig.termii.senderId,
-    sms:
-      `Lumigift: Your ${amountUsdc} USDC gift has expired. 🎁\n` +
-      `Claim it before ${refundDueAt.toUTCString()} or it will be refunded to the sender: ` +
-      `${serverConfig.app.url}/claim`,
+    sms: smsTemplates.expiryGraceReminder[lang]({
+      amountUsdc,
+      refundDueAt: refundDueAt.toUTCString(),
+      claimUrl: `${serverConfig.app.url}/claim`,
+    }),
     type: "plain",
     channel: "generic",
     api_key: serverConfig.termii.apiKey,
@@ -335,22 +476,34 @@ export async function sendExpiryGraceReminder(
  * @param label - The occasion label (e.g. "Birthday", "Anniversary").
  * @param occasionId - Used to pre-fill the `/send` link.
  * @param daysUntil - How many days remain until the occasion (7 or 1).
+ * @param locale - Optional locale for the SMS template (defaults to `en`).
  */
 export async function sendOccasionReminder(
   phone: string,
   contactName: string,
   label: string,
   occasionId: string,
-  daysUntil: number
+  daysUntil: number,
+  locale?: SmsLocale
 ): Promise<void> {
-  const when = daysUntil <= 1 ? "tomorrow" : `in ${daysUntil} days`;
+  const lang = resolveLocale(locale);
+  const when =
+    daysUntil <= 1
+      ? lang === "yo"
+        ? "ọ̀la"
+        : lang === "ha"
+          ? "gobe"
+          : "tomorrow"
+      : lang === "yo"
+        ? `ní ọjọ́ ${daysUntil}`
+        : lang === "ha"
+          ? `cikin kwanaki ${daysUntil}`
+          : `in ${daysUntil} days`;
   const link = `${serverConfig.app.url}/send?occasionId=${encodeURIComponent(occasionId)}`;
   await termiiClient.post("/sms/send", {
     to: phone,
     from: serverConfig.termii.senderId,
-    sms:
-      `Lumigift: ${contactName}'s ${label} is ${when}! 🎁\n` +
-      `Send a time-locked gift now: ${link}`,
+    sms: smsTemplates.occasionReminder[lang]({ contactName, label, when, link }),
     type: "plain",
     channel: "generic",
     api_key: serverConfig.termii.apiKey,

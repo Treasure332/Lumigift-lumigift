@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { GiftCard } from "@/components/gift/GiftCard";
+import { GiftDetailClient } from "@/components/gift/GiftDetailClient";
 import { OfflineBanner } from "@/components/ui/OfflineBanner";
 import type { Gift } from "@/types";
 
@@ -110,7 +111,12 @@ export default async function GiftClaimPage({ params, searchParams }: Props) {
         }}
       />
       <OfflineBanner />
-      <GiftCard gift={gift} perspective="recipient" recipientStellarKey={stellarKey} />
+      <GiftDetailClient
+        initialGift={gift}
+        giftId={id}
+        perspective="recipient"
+        recipientStellarKey={stellarKey}
+      />
     </main>
   );
 }

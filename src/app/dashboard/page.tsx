@@ -332,6 +332,16 @@ export default function DashboardPage() {
                             <span className={styles.pendingDate}>Pending</span>
                           )}
                         </div>
+                        <div className={styles.giftDate}>
+                          <a
+                            href={`/api/v1/gifts/${gift.id}/receipt`}
+                            download={`lumigift-receipt-${gift.id}.pdf`}
+                            className="btn btn--secondary"
+                            aria-label={`Download PDF receipt for gift ${gift.id}`}
+                          >
+                            Download receipt
+                          </a>
+                        </div>
                       </article>
                     ))}
                   </div>

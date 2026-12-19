@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import Stripe from "stripe";
 import { updateGiftStatus } from "@/server/services/gift.service";
+import { updateGiftRefund } from "@/server/services/gift.service";
 import { serverConfig } from "@/server/config";
 import {
   startTimer,
@@ -72,6 +73,32 @@ export async function POST(req: NextRequest) {
       if (giftId) {
         await updateGiftStatus(giftId, "locked");
         recordStatusTransition(giftId, "pending_payment", "locked", "webhook:stripe");
+      }
+    }
+
+    if (eventType === "charge.refunded" || eventType === "refund.updated") {
+      const refundObj =
+        eventType === "charge.refunded"
+          ? (event.data.object as Stripe.Charge)
+          : (event.data.object as Stripe.Refund);
+      const refund =
+        eventType === "charge.refunded"
+          ? (refundObj as Stripe.Charge).refunds?.data?.[0]
+          : (refundObj as Stripe.Refund);
+      const giftId = refund?.metadata?.giftId;
+      const refundReference = refund?.id ?? (refundObj as Stripe.Charge).id;
+
+      if (giftId) {
+        const refundStatus = refund?.status === "succeeded" ? "confirmed" : "processing";
+        await updateGiftRefund(giftId, {
+          refundStatus,
+          refundReference,
+        });
+
+        if (refundStatus === "confirmed") {
+          await updateGiftStatus(giftId, "cancelled");
+          recordStatusTransition(giftId, "locked", "cancelled", "webhook:stripe");
+        }
       }
     }
 

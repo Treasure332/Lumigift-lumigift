@@ -1,6 +1,9 @@
 import { refundPayment } from "@/lib/paystack";
+import { refundStripePayment } from "@/lib/stripe";
+import { cancelEscrow } from "@/lib/contracts/escrow-client";
 import { AppError } from "@/server/errors";
-import { cancelGift } from "./gift.service";
+import { cancelGift, updateGiftRefund } from "./gift.service";
+import { notifySenderRefundProcessed } from "./notification.service";
 import type { Gift, GiftStatus, RefundStatus } from "@/types";
 
 /**
@@ -79,6 +82,22 @@ const PAID_STATUSES: ReadonlySet<GiftStatus> = new Set<GiftStatus>([
   "unlocked",
 ]);
 
+/**
+ * Statuses eligible for automatic refunds on cancellation (Issue #717).
+ * Gifts in `draft` or `unlocked` are not auto-refunded through this path.
+ */
+export const REFUNDABLE_STATUSES: ReadonlySet<GiftStatus> = new Set<GiftStatus>([
+  "pending_payment",
+  "funded",
+  "locked",
+]);
+
+/** Statuses where USDC is already locked in the escrow contract. */
+const ESCROW_LOCKED_STATUSES: ReadonlySet<GiftStatus> = new Set<GiftStatus>([
+  "funded",
+  "locked",
+]);
+
 const INELIGIBLE_REASONS: Partial<Record<GiftStatus, string>> = {
   claimed: "This gift has already been claimed by the recipient.",
   cancelled: "This gift has already been cancelled.",
@@ -144,6 +163,43 @@ export function mapProviderRefundStatus(status: string): RefundStatus {
   }
 }
 
+/** Maps a Stripe refund status onto our {@link RefundStatus}. */
+export function mapStripeRefundStatus(status: string): RefundStatus {
+  switch (status) {
+    case "succeeded":
+      return "processed";
+    case "failed":
+    case "canceled":
+      return "failed";
+    default:
+      return "pending";
+  }
+}
+
+interface ProviderRefundResult {
+  status: RefundStatus;
+  reference: string;
+}
+
+/**
+ * Requests a refund from the original payment provider (Paystack or Stripe)
+ * based on the payment method used to fund the gift.
+ */
+async function requestProviderRefund(gift: Gift): Promise<ProviderRefundResult> {
+  const method = (gift.paymentMethod ?? "paystack").toLowerCase();
+
+  if (method === "stripe") {
+    const reference = gift.paymentReference ?? `lumigift_${gift.id}`;
+    const { status, id } = await refundStripePayment(reference);
+    return { status: mapStripeRefundStatus(status), reference: id ?? reference };
+  }
+
+  // Default: Paystack. Reference convention matches gift creation.
+  const reference = gift.paymentReference ?? `lumigift_${gift.id}`;
+  const { status, reference: providerRef } = await refundPayment(reference);
+  return { status: mapProviderRefundStatus(status), reference: providerRef ?? reference };
+}
+
 /**
  * Cancels a gift on behalf of its sender, refunding the payment if one was
  * captured. Ownership must already have been checked by the caller.
@@ -166,23 +222,55 @@ export async function cancelGiftForSender(
     throw new AppError("GIFT_NOT_CANCELLABLE", eligibility.reason!, 409);
   }
 
+  // Issue #717: automatic refunds only apply to pending_payment, funded, locked.
+  const refundEligible = REFUNDABLE_STATUSES.has(gift.status);
+
   let refundStatus: RefundStatus = "not_required";
-  if (eligibility.refundRequired) {
-    try {
-      // Reference convention matches gift creation
-      const { status } = await refundPayment(`lumigift_${gift.id}`);
-      refundStatus = mapProviderRefundStatus(status);
-    } catch (err) {
-      throw new AppError(
-        "REFUND_FAILED",
-        "We couldn't start your refund, so the gift has not been cancelled. Please try again or contact support.",
-        502,
-        err
-      );
+  let refundReference: string | undefined;
+
+  if (refundEligible) {
+    // If USDC is already locked in escrow, cancel on-chain before any fiat refund.
+    if (ESCROW_LOCKED_STATUSES.has(gift.status)) {
+      try {
+        await cancelEscrow(gift.id, toCancelReason(initiator));
+      } catch (err) {
+        throw new AppError(
+          "ESCROW_CANCEL_FAILED",
+          "We couldn't release the funds from escrow, so the gift has not been cancelled. Please try again or contact support.",
+          502,
+          err
+        );
+      }
     }
+
+    if (eligibility.refundRequired) {
+      try {
+        const result = await requestProviderRefund(gift);
+        refundStatus = result.status;
+        refundReference = result.reference;
+      } catch (err) {
+        throw new AppError(
+          "REFUND_FAILED",
+          "We couldn't start your refund, so the gift has not been cancelled. Please try again or contact support.",
+          502,
+          err
+        );
+      }
+    }
+  }
+
+  // Persist refund_status and refund_reference on the gift record.
+  if (refundReference !== undefined || refundStatus !== "not_required") {
+    await updateGiftRefund(gift.id, refundStatus, refundReference);
   }
 
   const cancelled = await cancelGift(gift.id, refundStatus, toCancelReason(initiator));
   if (!cancelled) throw new AppError("GIFT_NOT_FOUND", "Gift not found", 404);
+
+  // Notify the sender once the refund has been processed.
+  if (refundStatus === "processed") {
+    await notifySenderRefundProcessed(cancelled, refundReference);
+  }
+
   return cancelled;
 }

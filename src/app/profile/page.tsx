@@ -3,6 +3,7 @@
 import { useState, useCallback, useId } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAuthGuard } from "@/hooks/useAuthGuard";
+import { SUPPORTED_LOCALES, useTranslation } from "@/i18n";
 import type { ApiResponse } from "@/types";
 import styles from "./page.module.css";
 
@@ -178,6 +179,7 @@ function ProfileSkeleton() {
 export default function ProfilePage() {
   const { status: authStatus } = useAuthGuard();
   const queryClient = useQueryClient();
+  const { locale, setLocale } = useTranslation();
 
   // Track per-preference save errors (key: "channel:category")
   const [prefErrors, setPrefErrors] = useState<Record<string, string>>({});
@@ -328,6 +330,31 @@ export default function ProfilePage() {
               </div>
             )}
           </dl>
+        </section>
+
+        {/* ── Language preference ──────────────────────────────────────────── */}
+        <section className={styles.section} aria-labelledby="profile-language-heading">
+          <h2 className={styles.sectionTitle} id="profile-language-heading">
+            Language
+          </h2>
+          <div className={styles.profileRow}>
+            <label className={styles.label} htmlFor="profile-language-select">
+              Preferred language
+            </label>
+            <select
+              id="profile-language-select"
+              className={styles.value}
+              value={locale}
+              onChange={(e) => setLocale(e.target.value)}
+              aria-label="Select your preferred language"
+            >
+              {SUPPORTED_LOCALES.map((loc) => (
+                <option key={loc.code} value={loc.code}>
+                  {loc.nativeName}
+                </option>
+              ))}
+            </select>
+          </div>
         </section>
 
         {/* ── Notification preferences ─────────────────────────────────────── */}

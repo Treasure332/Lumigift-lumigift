@@ -1,4 +1,5 @@
 import axios from "axios";
+import Stripe from "stripe";
 import { serverConfig } from "@/server/config";
 
 const paystackClient = axios.create({
@@ -91,4 +92,41 @@ export { ngnToKobo } from "@/lib/currency";
 export async function refundPayment(reference: string): Promise<{ status: string }> {
   const { data } = await paystackClient.post("/refund", { transaction: reference });
   return { status: data.data.status };
+}
+
+let stripeClient: Stripe | null = null;
+
+function getStripeClient(): Stripe {
+  if (!stripeClient) {
+    stripeClient = new Stripe(serverConfig.stripe.secretKey, {
+      apiVersion: "2024-06-20",
+    });
+  }
+  return stripeClient;
+}
+
+export interface StripeRefundResult {
+  refundId: string;
+  status: string;
+}
+
+/**
+ * Initiates a refund for a Stripe payment intent.
+ *
+ * @param paymentIntentId - The original Stripe PaymentIntent id to refund.
+ * @param amount - Optional amount in the smallest currency unit (e.g. cents).
+ *   When omitted, Stripe refunds the full remaining amount.
+ * @returns An object containing the Stripe refund `refundId` and `status`.
+ * @throws If the Stripe API returns an error.
+ */
+export async function refundStripePayment(
+  paymentIntentId: string,
+  amount?: number
+): Promise<StripeRefundResult> {
+  const stripe = getStripeClient();
+  const refund = await stripe.refunds.create({
+    payment_intent: paymentIntentId,
+    ...(amount !== undefined ? { amount } : {}),
+  });
+  return { refundId: refund.id, status: refund.status ?? "pending" };
 }
