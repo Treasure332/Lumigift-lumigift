@@ -1,7 +1,6 @@
 import pool from "@/lib/db";
 import { sendExpiryGraceReminder } from "@/lib/sms";
 import { serverConfig } from "@/server/config";
-import { gifts, updateGiftStatus, isGiftUnlocked } from "./gift.service";
 import { incrementFunnelCounter } from "@/lib/metrics";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -21,14 +20,43 @@ const DEFAULT_GRACE_PERIOD_HOURS = 72;
  * @returns The number of gifts that were unlocked in this run.
  */
 export async function processUnlocks(now: Date = new Date()): Promise<number> {
+  const client = await pool.connect();
   let unlockedCount = 0;
-  for (const gift of gifts.values()) {
-    if (gift.status === "locked" && isGiftUnlocked(gift, now)) {
-      await updateGiftStatus(gift.id, "unlocked");
-      unlockedCount++;
+  try {
+    await client.query("BEGIN");
+
+    const { rows } = await client.query<{ id: string; unlock_at: Date }>(
+      `SELECT id, unlock_at
+       FROM gifts
+       WHERE status = 'locked'
+         AND unlock_at <= $1
+         AND deleted_at IS NULL
+       ORDER BY unlock_at ASC
+       FOR UPDATE SKIP LOCKED`,
+      [now]
+    );
+
+    for (const gift of rows) {
+      const result = await client.query(
+        "UPDATE gifts SET status = 'unlocked', updated_at = NOW() WHERE id = $1 AND status = 'locked'",
+        [gift.id]
+      );
+      if ((result.rowCount ?? 0) > 0) {
+        unlockedCount++;
+        incrementFunnelCounter("gifts_unlocked");
+      }
     }
+
+    await client.query("COMMIT");
+    console.log("[scheduler] processUnlocks complete", { unlockedCount, now });
+    return unlockedCount;
+  } catch (err) {
+    await client.query("ROLLBACK");
+    console.error("[scheduler] processUnlocks transaction failed, rolled back", err);
+    throw err;
+  } finally {
+    client.release();
   }
-  return unlockedCount;
 }
 
 interface GiftRow {

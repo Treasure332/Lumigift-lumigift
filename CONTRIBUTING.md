@@ -412,6 +412,58 @@ Both `main` and `develop` are protected branches. The rules below are enforced v
 
 ---
 
+## GitHub Actions Pinning Policy
+
+All GitHub Actions used in `.github/workflows/*.yml` must be pinned to a **full 40-character commit SHA**, never a mutable tag or branch. A compromised or re-pointed tag can silently inject malicious code into CI, so tags like `actions/checkout@v4` are not allowed.
+
+### Format
+
+Always include the human-readable version in a trailing comment so the pin can be reviewed and updated:
+
+```yaml
+- uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v4.2.2
+```
+
+Rules:
+
+- Use the full commit SHA (40 hex characters) — short SHAs are rejected.
+- Add a `# vX.Y.Z` comment with the exact release tag the SHA corresponds to.
+- Pin **every** `uses:` reference, including third-party and nested actions.
+- Do not use `@main`, `@master`, `@v4`, or any other moving reference.
+
+### Updating Actions
+
+[Dependabot](.github/dependabot.yml) is configured with the `github-actions` ecosystem and will open PRs that bump pinned SHAs (and their version comments) automatically. Review and merge those PRs like any other dependency update — do not edit the SHA by hand unless you are adding a new Action.
+
+### Validation in CI
+
+CI runs [`actionlint`](https://github.com/rhysd/actionlint) against all workflow files. A workflow that references an Action by tag instead of a SHA will fail the check, so run it locally before pushing:
+
+```bash
+# Install (see https://github.com/rhysd/actionlint#installation)
+brew install actionlint
+
+# Lint all workflows
+actionlint
+```
+
+### Adding a New Action
+
+1. Find the release tag you want on the Action's GitHub releases page (e.g. `v4.2.2`).
+2. Resolve the tag to its commit SHA:
+
+   ```bash
+   git ls-remote https://github.com/<owner>/<repo> refs/tags/<tag>
+   # or, for annotated tags, dereference to the commit:
+   git ls-remote https://github.com/<owner>/<repo> 'refs/tags/<tag>^{}'
+   ```
+
+3. Verify the SHA matches the tag on GitHub (open the tag and confirm the commit hash shown in the UI).
+4. Add the `uses:` line with the full SHA and a `# vX.Y.Z` comment.
+5. Run `actionlint` and commit.
+
+---
+
 ## Smart Contract Contributions
 
 The Soroban escrow contract lives in `contracts/escrow/`. Before making changes:

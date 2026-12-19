@@ -6,6 +6,7 @@ import {
   logAdminAction,
   type AdminGiftPage,
 } from "@/server/services/admin-gift.service";
+import { listRecentStellarEvents } from "@/server/services/event-indexer.service";
 import type { ApiResponse, GiftStatus } from "@/types";
 
 const DEFAULT_PAGE_SIZE = 25;
@@ -43,6 +44,7 @@ export const GET = withErrorHandler(async (req: NextRequest) => {
   const pageSize = Math.min(requestedPageSize ?? DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE);
   const cursor = searchParams.get("cursor") || undefined;
   const includeDeleted = searchParams.get("includeDeleted") === "true";
+  const includeEvents = searchParams.get("includeEvents") === "true";
 
   const result = adminListGifts({
     search: searchParams.get("search") ?? undefined,
@@ -58,5 +60,22 @@ export const GET = withErrorHandler(async (req: NextRequest) => {
 
   logAdminAction(auth.userId, "list_gifts", "all");
 
-  return NextResponse.json<ApiResponse<AdminGiftPage>>({ success: true, data: result });
+  if (!includeEvents) {
+    return NextResponse.json<ApiResponse<AdminGiftPage>>({ success: true, data: result });
+  }
+
+  // Expose indexed Stellar events for the listed gifts (paginated, admin-only).
+  const giftIds = (result.items ?? [])
+    .map((gift) => gift.id)
+    .filter((id): id is string => typeof id === "string" && id.length > 0);
+
+  const events = await listRecentStellarEvents({
+    giftIds,
+    limit: pageSize,
+    cursor: searchParams.get("eventsCursor") || undefined,
+  });
+
+  return NextResponse.json<
+    ApiResponse<AdminGiftPage & { events: typeof events }>
+  >({ success: true, data: { ...result, events } });
 });

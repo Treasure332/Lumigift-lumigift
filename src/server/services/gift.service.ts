@@ -20,6 +20,11 @@ import {
   transitionGiftStatus,
 } from "./gift.db";
 
+// NOTE (issue #707): the legacy in-memory `gifts` Map has been removed.
+// All gift state is now read from and written to the database so that the
+// scheduler and other services behave correctly across multiple serverless
+// instances. Do not reintroduce an in-memory store for production paths.
+
 let _stripe: Stripe | null = null;
 function getStripe(): Stripe {
   if (!_stripe) {
@@ -82,25 +87,27 @@ export class DuplicateGiftError extends Error {
 /**
  * Returns an existing non-terminal gift matching the sender/recipient/amount
  * tuple, or `null` if none exists. Used for duplicate-gift prevention.
+ *
+ * Backed by the database (issue #707) so duplicate detection works across
+ * multiple serverless instances.
  */
-function findDuplicateGift(
+async function findDuplicateGift(
   senderId: string,
   recipientPhoneHash: string,
   amountNgn: number
-): Gift | null {
+): Promise<Gift | null> {
   const nonTerminal: GiftStatus[] = ["pending_payment", "funded", "locked", "unlocked"];
-  for (const gift of gifts.values()) {
-    if (
-      !gift.deletedAt &&
-      gift.senderId === senderId &&
-      gift.recipientPhoneHash === recipientPhoneHash &&
-      gift.amountNgn === amountNgn &&
-      nonTerminal.includes(gift.status)
-    ) {
-      return gift;
-    }
-  }
-  return null;
+  const { rows } = await pool.query<Gift>(
+    `SELECT * FROM gifts
+      WHERE sender_id = $1
+        AND recipient_phone_hash = $2
+        AND amount_ngn = $3
+        AND deleted_at IS NULL
+        AND status = ANY($4::text[])
+      LIMIT 1`,
+    [senderId, recipientPhoneHash, amountNgn, nonTerminal]
+  );
+  return rows[0] ?? null;
 }
 
 /** Hash a phone number for storage. Plaintext is never persisted. */
@@ -150,7 +157,7 @@ export async function createGift(
   const recipientPhoneHash = hashPhone(input.recipientPhone);
 
   // ── Duplicate gift prevention ──────────────────────────────────────────────
-  const duplicate = findDuplicateGift(senderId, recipientPhoneHash, input.amountNgn);
+  const duplicate = await findDuplicateGift(senderId, recipientPhoneHash, input.amountNgn);
   if (duplicate) {
     throw new DuplicateGiftError(duplicate.id);
   }
@@ -375,38 +382,38 @@ export async function updateGiftStatus(id: string, status: GiftStatus): Promise<
  * The Redis-based `claim-guard` lock is only a first-line defence — if Redis
  * is unavailable, multiple concurrent requests could otherwise all pass the
  * `gift.status === "unlocked"` check before any of them writes "claimed".
- * This function performs the compare-and-set as a single synchronous
- * operation (no `await` between the read and the write), so it is atomic
- * with respect to the Node.js event loop: the equivalent of
- * `UPDATE gifts SET status = $toStatus WHERE id = $id AND status = $fromStatus`.
+ * This function performs the compare-and-set as a single database statement
+ * (`UPDATE gifts SET status = $toStatus WHERE id = $id AND status = $fromStatus`),
+ * which is atomic across all serverless instances (issue #707).
  *
  * @returns The updated {@link Gift} on success, or `null` if the gift does
  *   not exist or its current status does not equal `fromStatus` (i.e. it was
  *   already claimed/transitioned by a concurrent request — callers should
  *   treat this as a 409 Conflict).
  */
-export function atomicTransitionGiftStatus(
+export async function atomicTransitionGiftStatus(
   id: string,
   fromStatus: GiftStatus,
   toStatus: GiftStatus
-): Gift | null {
-  const gift = gifts.get(id);
-  if (!gift || gift.status !== fromStatus) return null;
+): Promise<Gift | null> {
+  const { rows } = await pool.query<Gift>(
+    `UPDATE gifts
+        SET status = $3, updated_at = NOW()
+      WHERE id = $1 AND status = $2 AND deleted_at IS NULL
+      RETURNING *`,
+    [id, fromStatus, toStatus]
+  );
+  const gift = rows[0];
+  if (!gift) return null;
 
-  // No `await` occurs between the check above and the write below, so this
-  // is safe against interleaving from other async callers.
-  const previousStatus = gift.status;
-  gift.status = toStatus;
-  gift.updatedAt = new Date();
-  gifts.set(id, gift);
-  recordFunnelTransition(gift, previousStatus, toStatus);
+  recordFunnelTransition(gift, fromStatus, toStatus);
 
   redis
     .publish(
       giftStatusChannel(id),
       JSON.stringify({
         giftId: id,
-        previousStatus,
+        previousStatus: fromStatus,
         status: toStatus,
         updatedAt: gift.updatedAt.toISOString(),
       })

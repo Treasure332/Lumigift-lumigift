@@ -16,7 +16,8 @@
  *   - Set LOG_AGGREGATION_TOKEN to the corresponding ingest token.
  *   - If neither is set, logs are written to stdout only (safe default).
  *
- * Log retention: configure 30-day retention in your aggregation service dashboard.
+ * Log retention: application logs 30 days, security/audit logs 2 years.
+ * See docs/ops/log-retention-policy.md for the full policy and redacted fields.
  */
 
 import pino from "pino";
@@ -29,6 +30,22 @@ function buildTransport() {
     return {
       target: "pino-pretty",
       options: { colorize: true, translateTime: "SYS:standard", ignore: "pid,hostname" },
+    };
+  }
+  // Production: ship to the configured aggregation endpoint when available,
+  // otherwise fall back to plain JSON on stdout.
+  const aggregationUrl = process.env.LOG_AGGREGATION_URL;
+  const aggregationToken = process.env.LOG_AGGREGATION_TOKEN;
+  if (aggregationUrl && aggregationToken) {
+    return {
+      target: "pino-http-send",
+      options: {
+        url: aggregationUrl,
+        method: "POST",
+        headers: { Authorization: `Bearer ${aggregationToken}` },
+        batchSize: 10,
+        timeout: 5000,
+      },
     };
   }
   return undefined; // plain JSON to stdout in production
@@ -51,9 +68,28 @@ export const logger = pino(
         "recipientPhoneHash",
         "*.phone",
         "*.recipientPhone",
+        // PII — email addresses
+        "email",
+        "*.email",
+        "recipientEmail",
+        "senderEmail",
+        "*.recipientEmail",
+        "*.senderEmail",
         // Auth / session
         "req.headers.authorization",
         "req.headers.cookie",
+        "req.headers['x-api-key']",
+        "authorization",
+        "*.authorization",
+        "headers.authorization",
+        "headers['x-api-key']",
+        // JWT tokens
+        "jwt",
+        "*.jwt",
+        "accessToken",
+        "refreshToken",
+        "*.accessToken",
+        "*.refreshToken",
         // Credentials & secrets
         "*.token",
         "*.secret",
