@@ -7,6 +7,7 @@ import {
   getGiftsBySenderPaginated,
   getGiftsBySenderPage,
 } from "@/server/services/gift.service";
+import { searchGiftsBySender } from "@/server/services/gift-search.service";
 import { decodeGiftCursor, encodeGiftCursor } from "@/server/services/gift-cursor";
 import { withErrorHandler, withCsrf, withBodySizeLimit } from "@/server/middleware";
 import {
@@ -74,6 +75,25 @@ export const GET = withErrorHandler(async (req: NextRequest) => {
     MAX_LIMIT,
     Math.max(1, parseInt(searchParams.get("pageSize") ?? "10", 10) || 10)
   );
+
+  // Full-text search via pg_trgm GIN index, scoped to the authenticated sender.
+  const query = filters.q?.trim();
+  if (query) {
+    const searchPage = await searchGiftsBySender(userId, query, cursor, pageSize, {
+      status: filters.status,
+      from: filters.from,
+      to: filters.to,
+    });
+    return NextResponse.json<ApiResponse<GiftPage>>({
+      success: true,
+      data: {
+        gifts: searchPage.gifts,
+        total: searchPage.total,
+        nextCursor: searchPage.nextCursor ? encodeGiftCursor(userId, searchPage.nextCursor) : null,
+      },
+    });
+  }
+
   const page = await getGiftsBySenderPaginated(userId, cursor, pageSize, filters);
   return NextResponse.json<ApiResponse<GiftPage>>({
     success: true,
