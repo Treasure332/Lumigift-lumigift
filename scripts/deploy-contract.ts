@@ -23,6 +23,9 @@ export interface DeploymentManifest {
   const isJsonOutput = args.includes("--json");
   const isNonInteractive = args.includes("--non-interactive") || Boolean(process.env.CI);
   const confirmMainnet = args.includes("--confirm-mainnet");
+  // CI / signed-release workflow mode: skip interactive prompts, never print
+  // secrets, and emit machine-readable output for the workflow to consume.
+  const isCiMode = args.includes("--ci") || Boolean(process.env.CI);
 
   // ─── Config ───────────────────────────────────────────────────────────────────
   // `--network <testnet|mainnet>` overrides STELLAR_NETWORK.
@@ -136,6 +139,9 @@ This will deploy a LIVE contract with REAL funds at stake.
         console.log("Deployment cancelled.");
         process.exit(0);
       }
+    } else if (isCiMode) {
+      // Non-interactive CI runs must still carry the explicit opt-in flag.
+      console.log("🤖 CI mode: skipping interactive confirmation (--confirm-mainnet provided).");
     }
   }
 
@@ -155,6 +161,9 @@ This will deploy a LIVE contract with REAL funds at stake.
   let secretKey: string | undefined;
 
   if (isMainnet) {
+    // Mainnet keys are resolved from a secrets manager (AWS Secrets Manager /
+    // HashiCorp Vault) or, in the signed-release workflow, from GitHub Secrets
+    // injected as MAINNET_ADMIN_SECRET_KEY. The value is never logged.
     secretKey = fetchMainnetAdminKey();
   } else {
     secretKey = process.env.STELLAR_SERVER_SECRET_KEY;
@@ -194,6 +203,7 @@ This will deploy a LIVE contract with REAL funds at stake.
     console.log(`   WASM SHA:   ${wasmHash}`);
     console.log(`   WASM Path:  ${path.relative(ROOT, wasmPath)}`);
     console.log(`   RPC URL:    ${rpcUrl}`);
+    // NOTE: the signing key is intentionally never printed.
   }
 
   // ─── Step 1: Deploy ───────────────────────────────────────────────────────────
@@ -305,6 +315,17 @@ This will deploy a LIVE contract with REAL funds at stake.
     process.exit(1);
   }
 
+  if (verifyResult.status !== 0) {
+    console.error(
+      "❌ Verification failed — get_state invocation exited non-zero.",
+      "\n   stdout:",
+      verifyResult.stdout,
+      "\n   stderr:",
+      verifyResult.stderr
+    );
+    process.exit(1);
+  }
+
   if (!hasContractOutput) {
     console.error(
       "❌ Verification failed — no response from contract.",
@@ -363,7 +384,8 @@ This will deploy a LIVE contract with REAL funds at stake.
   const logEntry = `${deployedAt}\tnetwork=${network}\tcontract=${contractId}\twasm=${wasmHash}\n`;
   fs.appendFileSync(deploymentsLogPath, logEntry, "utf-8");
 
-  if (isJsonOutput) {
+  if (isJsonOutput || isCiMode) {
+    // Emit a single machine-readable line the release workflow can parse.
     console.log(JSON.stringify(manifest));
   } else {
     console.log(`\n📄 Contract ID written to .contract-ids.json (${network})`);
@@ -394,6 +416,18 @@ Add to .env:
 function fetchMainnetAdminKey(): string {
   const awsSecretArn = process.env.MAINNET_ADMIN_SECRET_ARN;
   const vaultSecretPath = process.env.MAINNET_ADMIN_VAULT_PATH;
+  // GitHub Secrets injected by the signed-release workflow. Only accepted when
+  // running in CI so local mainnet runs must use a secrets manager.
+  const githubSecret = process.env.MAINNET_ADMIN_SECRET_KEY;
+
+  if (githubSecret && (process.env.CI || process.env.GITHUB_ACTIONS)) {
+    const value = githubSecret.trim();
+    if (!value) {
+      console.error("❌ MAINNET_ADMIN_SECRET_KEY secret is empty.");
+      process.exit(1);
+    }
+    return value;
+  }
 
   if (awsSecretArn) {
     const result = spawnSync(
@@ -440,7 +474,8 @@ function fetchMainnetAdminKey(): string {
   console.error(
     "❌ Mainnet deployment requires the admin key to be stored in a secrets manager.\n" +
       "   Set MAINNET_ADMIN_SECRET_ARN (AWS Secrets Manager) or\n" +
-      "   MAINNET_ADMIN_VAULT_PATH (HashiCorp Vault). Env-file keys are not allowed on mainnet."
+      "   MAINNET_ADMIN_VAULT_PATH (HashiCorp Vault), or run in CI with the\n" +
+      "   MAINNET_ADMIN_SECRET_KEY GitHub Secret. Env-file keys are not allowed on mainnet."
   );
   process.exit(1);
 }

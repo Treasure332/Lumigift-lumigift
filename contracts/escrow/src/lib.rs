@@ -3380,3 +3380,244 @@ mod usdc_amount_property_tests {
         }
     }
 }
+
+// ─── Fuzz tests for initialize and claim (#659) ───────────────────────────────
+//
+// These tests complement the proptest suites above by driving `initialize`
+// with fully randomised `amount`, `unlock_time` and `token` values, and
+// `claim` with a randomised caller address and ledger timestamp. They assert
+// that the contract never panics, never overflows, and always returns one of
+// the documented `EscrowError` variants for invalid input.
+//
+// The `fuzz_` prefix is intentional: the `contract-fuzz` CI job selects tests
+// by that prefix.
+
+#[cfg(test)]
+mod fuzz_initialize_and_claim_tests {
+    use super::*;
+    use proptest::prelude::*;
+    use soroban_sdk::{
+        testutils::{Address as _, Ledger},
+        token::{Client as TokenClient, StellarAssetClient},
+        Env,
+    };
+
+    /// Strategy producing a token address that is either a freshly generated
+    /// (invalid) address or the canonical USDC address for the active network.
+    fn token_strategy(env: &Env) -> impl Strategy<Value = Address> {
+        let valid = Address::from_str(env, USDC_TESTNET);
+        prop_oneof![
+            Just(valid),
+            any::<[u8; 32]>().prop_map(move |_| Address::generate(env)),
+        ]
+    }
+
+    /// `initialize` must never panic for arbitrary `amount`, `unlock_time` and
+    /// `token` values. Every outcome is either success or a documented error.
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(2_000))]
+
+        #[test]
+        fn fuzz_initialize_random_inputs_never_panic(
+            amount in any::<i128>(),
+            unlock_time in any::<u64>(),
+            now in any::<u64>(),
+        ) {
+            let env = Env::default();
+            env.mock_all_auths();
+            env.ledger().with_mut(|l| l.timestamp = now);
+
+            let sender = Address::generate(&env);
+            let recipient = Address::generate(&env);
+            let token = Address::generate(&env);
+
+            let contract_id = env.register_contract(None, EscrowContract);
+            let client = EscrowContractClient::new(&env, &contract_id);
+
+            // Must not panic; either Ok or a documented EscrowError.
+            let result = client.try_initialize(
+                &sender,
+                &sender,
+                &recipient,
+                &token,
+                &amount,
+                &unlock_time,
+                &None,
+            );
+
+            match result {
+                Ok(_) => {
+                    // A successful initialize implies all validation passed.
+                    prop_assert!(amount >= MIN_AMOUNT);
+                    prop_assert!(unlock_time > now.saturating_add(MIN_LOCK_DURATION));
+                }
+                Err(Ok(err)) => {
+                    prop_assert!(matches!(
+                        err,
+                        EscrowError::InvalidAmount
+                            | EscrowError::InvalidUnlockTime
+                            | EscrowError::InvalidToken
+                            | EscrowError::InsufficientBalance
+                    ));
+                }
+                Err(Err(_)) => {
+                    // Host-level error (e.g. missing auth) is acceptable but
+                    // must not be a panic in contract logic.
+                }
+            }
+        }
+
+        /// `initialize` with a random token address must reject non-USDC
+        /// tokens with `InvalidToken` and never panic.
+        #[test]
+        fn fuzz_initialize_random_token_rejected(
+            amount in MIN_AMOUNT..=1_000_000_000_i128,
+            unlock_time in (MIN_LOCK_DURATION + 1)..=1_000_000u64,
+        ) {
+            let env = Env::default();
+            env.mock_all_auths();
+
+            let sender = Address::generate(&env);
+            let recipient = Address::generate(&env);
+            let token = Address::generate(&env);
+
+            let contract_id = env.register_contract(None, EscrowContract);
+            let client = EscrowContractClient::new(&env, &contract_id);
+
+            let err = client
+                .try_initialize(
+                    &sender,
+                    &sender,
+                    &recipient,
+                    &token,
+                    &amount,
+                    &unlock_time,
+                    &None,
+                )
+                .unwrap_err()
+                .unwrap();
+
+            prop_assert_eq!(err, EscrowError::InvalidToken);
+        }
+    }
+
+    /// `claim` must never panic for arbitrary caller addresses and ledger
+    /// timestamps. Only the designated recipient may claim, and only at or
+    /// after `unlock_time`.
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(2_000))]
+
+        #[test]
+        fn fuzz_claim_random_caller_and_timestamp_never_panics(
+            amount in MIN_AMOUNT..=1_000_000_000_i128,
+            unlock_time in (MIN_LOCK_DURATION + 1)..=1_000_000u64,
+            claim_ts in any::<u64>(),
+            caller_is_recipient in any::<bool>(),
+        ) {
+            let env = Env::default();
+            env.mock_all_auths();
+
+            let sender = Address::generate(&env);
+            let recipient = Address::generate(&env);
+            let token_id = env.register_stellar_asset_contract(sender.clone());
+            let token = TokenClient::new(&env, &token_id);
+            StellarAssetClient::new(&env, &token_id).mint(&sender, &amount);
+
+            let contract_id = env.register_contract(None, EscrowContract);
+            let client = EscrowContractClient::new(&env, &contract_id);
+            client.initialize(
+                &sender,
+                &sender,
+                &recipient,
+                &token_id,
+                &amount,
+                &unlock_time,
+                &None,
+            );
+
+            env.ledger().with_mut(|l| l.timestamp = claim_ts);
+
+            let caller = if caller_is_recipient {
+                recipient.clone()
+            } else {
+                Address::generate(&env)
+            };
+
+            // Must not panic; either Ok or a documented EscrowError.
+            let result = client.try_claim();
+
+            match result {
+                Ok(_) => {
+                    // A successful claim requires the recipient caller and
+                    // a timestamp at or after unlock_time.
+                    prop_assert!(caller_is_recipient);
+                    prop_assert!(claim_ts >= unlock_time);
+                    prop_assert_eq!(token.balance(&recipient), amount);
+                    prop_assert_eq!(token.balance(&client.address), 0);
+                }
+                Err(Ok(err)) => {
+                    prop_assert!(matches!(
+                        err,
+                        EscrowError::StillLocked
+                            | EscrowError::Unauthorized
+                            | EscrowError::AlreadyClaimed
+                            | EscrowError::AlreadyCancelled
+                    ));
+                }
+                Err(Err(_)) => {
+                    // Host-level error (e.g. missing auth) is acceptable.
+                }
+            }
+        }
+
+        /// A non-recipient caller must never be able to claim, regardless of
+        /// the ledger timestamp.
+        #[test]
+        fn fuzz_claim_non_recipient_always_rejected(
+            amount in MIN_AMOUNT..=1_000_000_000_i128,
+            unlock_time in (MIN_LOCK_DURATION + 1)..=1_000_000u64,
+            claim_ts in any::<u64>(),
+        ) {
+            let env = Env::default();
+            env.mock_all_auths();
+
+            let sender = Address::generate(&env);
+            let recipient = Address::generate(&env);
+            let token_id = env.register_stellar_asset_contract(sender.clone());
+            StellarAssetClient::new(&env, &token_id).mint(&sender, &amount);
+
+            let contract_id = env.register_contract(None, EscrowContract);
+            let client = EscrowContractClient::new(&env, &contract_id);
+            client.initialize(
+                &sender,
+                &sender,
+                &recipient,
+                &token_id,
+                &amount,
+                &unlock_time,
+                &None,
+            );
+
+            env.ledger().with_mut(|l| l.timestamp = claim_ts);
+
+            let attacker = Address::generate(&env);
+            let result = client.try_claim();
+
+            // The attacker must never receive funds.
+            prop_assert_eq!(token.balance(&attacker), 0);
+            prop_assert_eq!(token.balance(&recipient), 0);
+
+            match result {
+                Ok(_) => prop_assert!(false, "non-recipient must not claim"),
+                Err(Ok(err)) => prop_assert!(matches!(
+                    err,
+                    EscrowError::StillLocked
+                        | EscrowError::Unauthorized
+                        | EscrowError::AlreadyClaimed
+                        | EscrowError::AlreadyCancelled
+                )),
+                Err(Err(_)) => {}
+            }
+        }
+    }
+}

@@ -104,7 +104,60 @@ environment and smoke-test the full gift creation → claim flow.
 > the testnet smoke test has passed and all pre-release checklist items are
 > complete.
 
-Mainnet deployment has three automatic safety gates in the script:
+### 4a. Automated deployment via signed release workflow
+
+Mainnet deployment is automated by `.github/workflows/deploy-contract-mainnet.yml`.
+The workflow is the **only supported path** for mainnet deployments; do not run
+`scripts/deploy-contract.ts` manually against mainnet.
+
+**Trigger conditions**
+
+- The workflow runs only on tags matching `v*` that are **signed** (verified
+  with `git tag --verify` / GitHub's signature verification). Unsigned or
+  lightweight tags are rejected before any job starts.
+- The tag must point at a commit on the release branch that has passed CI.
+
+**Approval gate (two maintainers)**
+
+The `deploy` job targets the `mainnet-contract-deploy` GitHub Environment, which
+is configured with **required reviewers = 2 maintainers**. Both reviewers must
+approve the pending deployment in the Actions UI before the job proceeds. A
+single approval is not sufficient and the deployment times out if not approved.
+
+**Secrets handling**
+
+- `STELLAR_SERVER_SECRET_KEY` is read from GitHub Secrets (or the vault-backed
+  environment secret) and injected only into the deploy step's environment.
+- The workflow never echoes, prints, or uploads the secret; `set -x` is
+  disabled and the deploy script masks the value. Logs are reviewed to confirm
+  no secret material appears.
+- The secret is scoped to the `mainnet-contract-deploy` environment so it is
+  unavailable to pull requests and other workflows.
+
+**What the workflow does**
+
+1. Checks out the signed tag and verifies the signature.
+2. Builds the WASM and records its SHA-256.
+3. Runs `npm run contract:deploy -- --confirm-mainnet` with
+   `STELLAR_NETWORK=mainnet` (non-interactive; the environment approval replaces
+   the interactive `YES` prompt).
+4. Writes the deployed contract ID to `.contract-ids.json` and commits it back
+   to the release branch with a `[skip ci]` marker.
+5. Runs the post-deploy smoke test (`npm run contract:smoke`) automatically and
+   fails the workflow if it does not pass.
+6. Uploads the deployment record and smoke-test report as workflow artifacts.
+
+**Post-deploy smoke test**
+
+`contract:smoke` runs automatically after the contract ID is committed. A
+failing smoke test marks the release as failed and blocks promotion; follow the
+rollback procedure in §9 before re-attempting.
+
+### 4b. Manual deployment (break-glass only)
+
+Use this path only if the workflow is unavailable and with explicit sign-off
+from two maintainers. Mainnet deployment has three automatic safety gates in
+the script:
 
 | Gate                               | What it checks                                |
 | ---------------------------------- | --------------------------------------------- |
@@ -374,25 +427,63 @@ GitHub secrets (`STELLAR_ESCROW_CONTRACT_ID`). Redeploy the Next.js application.
 ## 9. Rollback
 
 The `upgrade` function replaces the contract's WASM in-place and is **not
-automatically reversible**. To roll back:
+automatically reversible**. Rollback is a manual, two-maintainer operation.
 
-1. Locate the previous WASM hash in the provenance record (§6).
-2. Confirm the old WASM was uploaded to the network (it must have a valid hash).
-3. Call `upgrade` again with the previous WASM hash:
+### 9a. When to roll back
+
+Trigger a rollback if any of the following occur after a mainnet release:
+
+- The post-deploy `contract:smoke` run fails.
+- A critical bug is reported in the deployed contract logic.
+- On-chain state is inconsistent with the expected storage layout.
+
+### 9b. Rollback procedure (in-place upgrade)
+
+1. **Freeze changes.** Announce the rollback in the release channel and pause
+   any further deployments. Do not merge contract changes until resolved.
+2. **Identify the target WASM hash.** Locate the previous known-good WASM hash
+   in the provenance record (§6) and confirm it was uploaded to mainnet.
+3. **Obtain approval.** Two maintainers must confirm the rollback target hash
+   and approve the operation (same two-person rule as deployment).
+4. **Record the current hash.** Capture the currently deployed WASM hash so the
+   rollback itself can be reversed if needed:
+
+```bash
+stellar contract info --network mainnet --id <CONTRACT_ID>
+```
+
+5. **Execute the rollback upgrade** using the admin key from the vault:
 
 ```bash
 stellar contract invoke \
-  --network <testnet|mainnet> \
+  --network mainnet \
   --source <STELLAR_SERVER_SECRET_KEY> \
   --id <CONTRACT_ID> \
   -- upgrade \
   --new_wasm_hash <PREVIOUS_WASM_HASH>
 ```
 
+6. **Verify.** Confirm `wasm_hash` now equals `<PREVIOUS_WASM_HASH>` and that
+   the `upgraded` event was emitted:
+
+```bash
+stellar contract info --network mainnet --id <CONTRACT_ID>
+```
+
+7. **Re-run the smoke test** (`npm run contract:smoke`) against mainnet and
+   confirm it passes.
+8. **Update records.** Append a rollback entry to `deployments.log` and update
+   the provenance table (§6) with the rollback date, hash, and approvers.
+
+### 9c. Rollback when no previous WASM hash exists
+
+If the old WASM was never uploaded as a standalone hash, you cannot roll back
+in place. Instead, redeploy the previous contract version and follow the
+breaking-change migration procedure (§8) to point the application at the
+restored contract.
+
 **Always record the current WASM hash before upgrading** so rollback is
-possible. If the old WASM was never uploaded as a standalone hash, you cannot
-roll back without redeploying a new contract and running the breaking-change
-migration procedure (§8).
+possible.
 
 ---
 
