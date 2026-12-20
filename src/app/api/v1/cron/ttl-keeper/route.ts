@@ -5,7 +5,7 @@ import {
   recordCronFailure,
   recordDeadLetter,
 } from '@/lib/cron/monitoring';
-import { runTtlKeeper } from '@/lib/contracts/ttlKeeper';
+import { runTtlKeeperJob } from '@/server/services/scheduler.service';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -29,7 +29,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   const jobName = 'ttl-keeper';
 
   try {
-    const result = await runTtlKeeper();
+    const result = await runTtlKeeperJob();
 
     const durationMs = Date.now() - startedAt;
 

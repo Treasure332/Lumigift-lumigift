@@ -264,6 +264,52 @@ npm run contract:test
 STELLAR_NETWORK=testnet npm run contract:deploy
 ```
 
+### Verifying the deployed contract
+
+Every deployment publishes the SHA-256 hash of the deployed WASM binary to
+`contracts/escrow/DEPLOY_MANIFEST.md` and to the corresponding GitHub release
+notes, so anyone can confirm that the on-chain contract matches the audited
+source.
+
+To verify independently:
+
+1. **Check out the release commit** (the commit recorded in
+   `contracts/escrow/DEPLOY_MANIFEST.md`):
+
+   ```bash
+   git checkout <release-commit-sha>
+   ```
+
+2. **Rebuild the WASM from source** using the pinned toolchain:
+
+   ```bash
+   npm run contract:build
+   ```
+
+3. **Compute the SHA-256 hash** of the rebuilt binary:
+
+   ```bash
+   sha256sum contracts/escrow/target/wasm32-unknown-unknown/release/escrow.wasm
+   ```
+
+4. **Compare it with the published hash** in
+   `contracts/escrow/DEPLOY_MANIFEST.md` (and the GitHub release notes). The
+   two hashes must match exactly.
+
+5. **Compare it with the on-chain WASM hash** for the deployed contract ID:
+
+   ```bash
+   stellar contract info hash --id <CONTRACT_ID> --network <testnet|mainnet>
+   ```
+
+   The hash returned by the network must match the hash from steps 3 and 4.
+   If any of the three hashes differ, do not trust the deployment — open a
+   security report as described in [Contributing](#contributing).
+
+CI runs the same rebuild-and-compare check on every pull request, so a
+mismatch between `DEPLOY_MANIFEST.md` and a fresh build from the same commit
+fails the build.
+
 ---
 
 ## Benefits to the Stellar Ecosystem

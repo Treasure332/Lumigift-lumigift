@@ -80,6 +80,69 @@ jobs:
             ${{ steps.sbom.outputs.spdx_path }}
             ${{ steps.sbom.outputs.cyclonedx_path }}
 
+  verify-wasm-hash:
+    name: Verify Escrow WASM Hash
+    needs: release-please
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout release commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Rebuild escrow WASM
+        run: |
+          cargo build --release --target wasm32-unknown-unknown --manifest-path contracts/escrow/Cargo.toml
+          WASM_PATH="$(find contracts/escrow/target/wasm32-unknown-unknown/release -maxdepth 1 -name '*.wasm' ! -name '*.d' | head -n1)"
+          if [ -z "${WASM_PATH}" ] || [ ! -f "${WASM_PATH}" ]; then
+            echo "::error::Escrow WASM binary was not produced by the build"
+            exit 1
+          fi
+          echo "WASM_PATH=${WASM_PATH}" >> "$GITHUB_ENV"
+
+      - name: Verify hash matches DEPLOY_MANIFEST.md
+        run: |
+          MANIFEST="contracts/escrow/DEPLOY_MANIFEST.md"
+          if [ ! -f "${MANIFEST}" ]; then
+            echo "::error::${MANIFEST} not found"
+            exit 1
+          fi
+          REBUILT_HASH="$(sha256sum "${WASM_PATH}" | awk '{print $1}')"
+          RECORDED_HASH="$(grep -Eio '[0-9a-f]{64}' "${MANIFEST}" | head -n1)"
+          if [ -z "${RECORDED_HASH}" ]; then
+            echo "::error::No SHA-256 hash recorded in ${MANIFEST}"
+            exit 1
+          fi
+          echo "Rebuilt WASM sha256:  ${REBUILT_HASH}"
+          echo "Recorded WASM sha256: ${RECORDED_HASH}"
+          if [ "${REBUILT_HASH}" != "${RECORDED_HASH}" ]; then
+            echo "::error::WASM hash mismatch: rebuilt ${REBUILT_HASH} != manifest ${RECORDED_HASH}"
+            exit 1
+          fi
+          echo "WASM_HASH=${REBUILT_HASH}" >> "$GITHUB_ENV"
+
+      - name: Publish WASM hash in release notes
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.release-please.outputs.tag_name }}
+          append_body: true
+          body: |
+            ### Escrow Contract WASM Verification
+
+            - **WASM SHA-256:** `${{ env.WASM_HASH }}`
+            - **Manifest:** `contracts/escrow/DEPLOY_MANIFEST.md`
+
+            Independently verify by rebuilding from this tag and comparing `sha256sum` of the
+            escrow WASM binary against the hash above.
+
   cosign-sign:
     name: Sign Image and Attest SBOM
     needs: [release-please, sbom]
