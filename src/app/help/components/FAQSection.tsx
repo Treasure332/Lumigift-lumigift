@@ -7,9 +7,21 @@ export interface FAQSectionProps {
   description?: string;
   items: Omit<FAQItemProps, "className">[];
   className?: string;
+  highlight?: string;
 }
 
-export function FAQSection({ id, title, description, items, className }: FAQSectionProps) {
+export function FAQSection({
+  id,
+  title,
+  description,
+  items,
+  className,
+  highlight,
+}: FAQSectionProps) {
+  if (items.length === 0) {
+    return null;
+  }
+
   return (
     <section className={`${styles.section} ${className || ""}`} id={id}>
       <header className={styles.header}>
@@ -19,7 +31,7 @@ export function FAQSection({ id, title, description, items, className }: FAQSect
 
       <div className={styles.items}>
         {items.map((item) => (
-          <FAQItem key={item.id} {...item} className={styles.item} />
+          <FAQItem key={item.id} {...item} highlight={highlight} className={styles.item} />
         ))}
       </div>
     </section>

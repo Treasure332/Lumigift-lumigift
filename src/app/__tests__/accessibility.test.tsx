@@ -107,6 +107,29 @@ describe("Accessibility audits (axe-core)", () => {
     await expectNoBlockingViolations(container);
   });
 
+  it("/send multi-step wizard has no critical/serious violations on each step", async () => {
+    const { default: SendPage } = await import("@/app/send/page");
+    const { container } = render(<SendPage />);
+
+    // Step 1 (initial render)
+    await expectNoBlockingViolations(container);
+
+    // Advance through the wizard if a "next"/"continue" control is present.
+    // Each step is audited independently so violations are attributed to the
+    // step that introduced them.
+    const nextButtonPattern = /^(next|continue|proceed)\b/i;
+    for (let step = 0; step < 4; step++) {
+      const buttons = Array.from(
+        container.querySelectorAll<HTMLButtonElement>("button")
+      ).filter((btn) => !btn.disabled && nextButtonPattern.test(btn.textContent?.trim() ?? ""));
+
+      if (buttons.length === 0) break;
+
+      buttons[0].click();
+      await expectNoBlockingViolations(container);
+    }
+  });
+
   it("/dashboard page has no critical/serious violations", async () => {
     const { default: DashboardPage } = await import("@/app/dashboard/page");
     const { container } = render(<DashboardPage />);

@@ -8,9 +8,45 @@ export interface FAQItemProps {
   question: string;
   answer: string | React.ReactNode;
   className?: string;
+  /** Optional search query used to highlight matched substrings in the question and string answers. */
+  highlight?: string;
 }
 
-export function FAQItem({ id, question, answer, className }: FAQItemProps) {
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function highlightText(text: string, query?: string): React.ReactNode {
+  const term = query?.trim();
+  if (!term) {
+    return text;
+  }
+
+  const regex = new RegExp(`(${escapeRegExp(term)})`, "gi");
+  const parts = text.split(regex);
+
+  if (parts.length === 1) {
+    return text;
+  }
+
+  return parts.map((part, index) =>
+    part.toLowerCase() === term.toLowerCase() ? (
+      <mark key={index} className={styles.highlight}>
+        {part}
+      </mark>
+    ) : (
+      <span key={index}>{part}</span>
+    )
+  );
+}
+
+export function FAQItem({
+  id,
+  question,
+  answer,
+  className,
+  highlight,
+}: FAQItemProps) {
   const [isExpanded, setIsExpanded] = useState(false);
 
   const toggleExpanded = () => {
@@ -35,7 +71,9 @@ export function FAQItem({ id, question, answer, className }: FAQItemProps) {
         id={`faq-question-${id}`}
         type="button"
       >
-        <span className={styles.questionText}>{question}</span>
+        <span className={styles.questionText}>
+          {highlightText(question, highlight)}
+        </span>
         <span
           className={`${styles.icon} ${isExpanded ? styles.iconExpanded : ""}`}
           aria-hidden="true"
@@ -51,7 +89,11 @@ export function FAQItem({ id, question, answer, className }: FAQItemProps) {
         role="region"
       >
         <div className={styles.answerContent}>
-          {typeof answer === "string" ? <p>{answer}</p> : answer}
+          {typeof answer === "string" ? (
+            <p>{highlightText(answer, highlight)}</p>
+          ) : (
+            answer
+          )}
         </div>
       </div>
     </div>

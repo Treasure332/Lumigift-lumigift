@@ -108,6 +108,56 @@ _Added 2026-10-20 — Issue #293_
 
 ---
 
+## Manual Keyboard Walkthrough — Send-Gift Multi-Step Form (Issue #638)
+
+Scope: the multi-step gift-send flow on `/send` (recipient → amount →
+delivery date/time → review/confirm), including the confirmation dialog and
+the `DateTimeInput` custom widget. Traversed using only `Tab`, `Shift+Tab`,
+`Enter`, `Space`, and arrow keys (no pointer input). WCAG 2.1 SC 2.1.1
+(Keyboard) and SC 2.4.3 (Focus Order).
+
+### Tab / Shift+Tab traversal
+
+| Step | Interactive elements in order | Result |
+| ---- | ----------------------------- | ------ |
+| 1 — Recipient | Recipient input, optional message field, "Next" button | All reachable via `Tab`; reverse order via `Shift+Tab`; no skipped or duplicated stops |
+| 2 — Amount | Amount input, currency selector, "Back", "Next" | All reachable; focus indicator visible on every stop |
+| 3 — Delivery date/time | `DateTimeInput` (date field, time field, calendar toggle), "Back", "Next" | All reachable; widget internals reachable in logical order |
+| 4 — Review / confirm | Summary links, "Back", "Send gift" trigger button | All reachable; trigger button is the last stop before the dialog opens |
+| Confirmation dialog | Dialog content, "Cancel", "Confirm" | Focus is locked inside the dialog while open (intentional modal focus-lock) |
+
+### Focus management
+
+- **Step advance:** activating "Next" (via `Enter` or `Space`) moves focus to
+  the first field of the next step. Verified for steps 1→2, 2→3, and 3→4.
+- **Step back:** activating "Back" returns focus to the first field of the
+  previous step.
+- **Dialog close:** closing the confirmation dialog (via "Cancel", `Escape`, or
+  after confirming) returns focus to the "Send gift" trigger button that opened
+  it. Verified for both cancel and confirm paths.
+- **No keyboard trap:** no focus trap exists outside the intentional
+  focus-lock of the confirmation dialog. `Escape` exits the dialog and focus is
+  restored as described above.
+
+### DateTimeInput arrow-key operation
+
+- `ArrowLeft` / `ArrowRight` move between the date and time segments.
+- `ArrowUp` / `ArrowDown` increment/decrement the focused segment value.
+- `Home` / `End` jump to the first/last segment.
+- The calendar toggle opens the date picker with `Enter`/`Space`; arrow keys
+  move within the grid and `Escape` closes it, returning focus to the toggle.
+
+### Remaining known violations
+
+No new violations were found in the send-gift flow during this walkthrough.
+The pre-existing `V-001` (`nested-interactive` in `GiftCard.tsx`) is outside
+the send flow and remains tracked above. Any future findings from this flow
+should be logged in the **Open Violations** table with a linked ticket.
+
+_Walkthrough recorded for Issue #638._
+
+---
+
 ## Accessibility & Localization Requirements
 
 Full testable requirements for contrast levels, assistive-technology targets,
