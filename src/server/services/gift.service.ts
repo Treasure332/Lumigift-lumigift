@@ -13,6 +13,7 @@ import { createAuditLog } from "./audit.service";
 import { sendGiftReceivedEmail } from "@/lib/email";
 import type { GiftCursorPosition } from "./gift-cursor";
 import { incrementFunnelCounter, recordFunnelTransition } from "@/lib/metrics";
+import { creditReferralOnFirstPayment } from "./referral.service";
 import {
   findGiftById,
   findGiftsBySender,
@@ -359,7 +360,7 @@ export async function updateGiftStatus(id: string, status: GiftStatus): Promise<
   // Failures here must never break the gift status update — log and continue.
   if (status === "funded") {
     try {
-      await creditReferralOnFirstPayment(gift.senderId, id);
+      await creditReferralOnFirstPayment(gift.senderId);
     } catch (err: unknown) {
       console.error("[gift.service] Referral reward credit failed:", err);
     }

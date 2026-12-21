@@ -49,6 +49,26 @@
   letter-spacing: 0.04em;
 }
 
+/* ── Referral invite ──────────────────────────────────────────────────────── */
+
+.inviteCode {
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-base);
+  font-weight: var(--font-medium);
+  letter-spacing: 0.15em;
+  color: var(--color-text-primary);
+}
+
+.inviteLink {
+  font-size: var(--text-sm);
+  color: var(--color-text-primary);
+  word-break: break-all;
+}
+
+.inviteActions {
+  margin-top: var(--space-4);
+}
+
 /* ── Notification preference toggles ──────────────────────────────────────── */
 
 .prefsGrid {

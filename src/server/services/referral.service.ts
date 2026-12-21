@@ -12,16 +12,35 @@
  *  - Admin attribution data
  */
 
-import { randomUUID } from "crypto";
+import { randomInt, randomUUID } from "crypto";
 import pool from "@/lib/db";
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
-/** Bonus amount in NGN credited to both referrer and referee. */
+/** Default bonus amount in NGN credited to both referrer and referee. */
 export const REFERRAL_BONUS_NGN = 500;
 
 /** Length of the referral code (alphanumeric, uppercase). */
 const CODE_LENGTH = 8;
+
+const PG_UNIQUE_VIOLATION = "23505";
+
+/**
+ * Reward amount in NGN, configurable via `REFERRAL_REWARD_NGN`.
+ * Falls back to {@link REFERRAL_BONUS_NGN} when unset or invalid.
+ */
+export function getRewardAmountNgn(): number {
+  const configured = parseInt(process.env.REFERRAL_REWARD_NGN ?? "", 10);
+  return Number.isFinite(configured) && configured > 0 ? configured : REFERRAL_BONUS_NGN;
+}
+
+/**
+ * Feature flag. The programme is off unless `REFERRAL_ENABLED=true`
+ * (matches `.env.example`).
+ */
+export function isReferralEnabled(): boolean {
+  return process.env.REFERRAL_ENABLED === "true";
+}
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -66,42 +85,51 @@ const CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // No ambiguous chars (0/
  * @returns A unique 8-character referral code.
  */
 export function generateReferralCode(): string {
-  const bytes = randomUUID().replace(/-/g, "");
   let code = "";
   for (let i = 0; i < CODE_LENGTH; i++) {
-    const idx = parseInt(bytes[i], 16) % CODE_CHARS.length;
-    code += CODE_CHARS[idx];
+    code += CODE_CHARS[randomInt(CODE_CHARS.length)];
   }
   return code;
 }
 
+async function readReferralCode(userId: string): Promise<string | null> {
+  const { rows } = await pool.query<{ referral_code: string | null }>(
+    "SELECT referral_code FROM users WHERE id = $1 AND deleted_at IS NULL LIMIT 1",
+    [userId]
+  );
+  return rows[0]?.referral_code ?? null;
+}
+
 /**
  * Gets or creates a referral code for the given user.
- * Each user gets exactly one code that persists across sessions.
+ * Each user gets exactly one code that persists across sessions. The code is
+ * stored on the user row; the unique index makes concurrent allocation safe.
  *
  * @param userId - The user's UUID.
  * @returns The user's referral code.
  */
 export async function getOrCreateReferralCode(userId: string): Promise<string> {
-  // Check if user already has a referral code
-  const { rows } = await pool.query<{ referral_code: string }>(
-    "SELECT referral_code FROM referrals WHERE referrer_id = $1 LIMIT 1",
-    [userId]
-  );
+  const existing = await readReferralCode(userId);
+  if (existing) return existing;
 
-  if (rows.length > 0 && rows[0].referral_code) {
-    return rows[0].referral_code;
-  }
-
-  // Generate a new unique code (retry on collision)
-  let code = generateReferralCode();
   for (let attempt = 0; attempt < 5; attempt++) {
-    const existing = await pool.query("SELECT 1 FROM referrals WHERE referral_code = $1", [code]);
-    if (existing.rows.length === 0) break;
-    code = generateReferralCode();
+    try {
+      const { rows } = await pool.query<{ referral_code: string }>(
+        "UPDATE users SET referral_code = $2 WHERE id = $1 AND referral_code IS NULL AND deleted_at IS NULL RETURNING referral_code",
+        [userId, generateReferralCode()]
+      );
+      if (rows.length > 0) return rows[0].referral_code;
+    } catch (err) {
+      // Collision with another user's code: retry with a new one.
+      if ((err as { code?: string }).code !== PG_UNIQUE_VIOLATION) throw err;
+    }
+
+    // A concurrent request may have assigned a code already.
+    const raced = await readReferralCode(userId);
+    if (raced) return raced;
   }
 
-  return code;
+  throw new Error("Failed to allocate a unique referral code");
 }
 
 // ─── Signup Tracking ─────────────────────────────────────────────────────────
@@ -128,17 +156,19 @@ export interface SignupContext {
  * @returns The created referral, or null if the code is invalid.
  */
 export async function trackReferralAtSignup(ctx: SignupContext): Promise<Referral | null> {
+  if (!isReferralEnabled()) return null;
+
   // Look up the referrer by their code
-  const { rows: referrerRows } = await pool.query<{ referrer_id: string }>(
-    "SELECT referrer_id FROM referrals WHERE referral_code = $1 LIMIT 1",
-    [ctx.referralCode]
+  const { rows: referrerRows } = await pool.query<{ id: string }>(
+    "SELECT id FROM users WHERE referral_code = $1 AND deleted_at IS NULL LIMIT 1",
+    [ctx.referralCode.trim().toUpperCase()]
   );
 
   if (referrerRows.length === 0) {
     return null; // Invalid code — no referrer found
   }
 
-  const referrerId = referrerRows[0].referrer_id;
+  const referrerId = referrerRows[0].id;
 
   // Self-referral check
   if (referrerId === ctx.refereeId) {
@@ -184,13 +214,14 @@ export async function trackReferralAtSignup(ctx: SignupContext): Promise<Referra
   const status: ReferralStatus = fraudFlags.length > 0 ? "flagged" : "pending";
 
   const id = randomUUID();
+  // The association is immutable: a referee can only be referred once.
   const { rows } = await pool.query(
-    "INSERT INTO referrals (id, referrer_id, referee_id, referral_code, status, signup_ip, signup_user_agent, signup_device_fingerprint, fraud_flags) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *",
+    "INSERT INTO referrals (id, referrer_id, referee_id, referral_code, status, signup_ip, signup_user_agent, signup_device_fingerprint, fraud_flags) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (referee_id) DO NOTHING RETURNING *",
     [
       id,
       referrerId,
       ctx.refereeId,
-      ctx.referralCode,
+      ctx.referralCode.trim().toUpperCase(),
       status,
       ctx.signupIp ?? null,
       ctx.signupUserAgent ?? null,
@@ -198,6 +229,10 @@ export async function trackReferralAtSignup(ctx: SignupContext): Promise<Referra
       fraudFlags,
     ]
   );
+
+  if (rows.length === 0) {
+    return null; // Referee already has a referral
+  }
 
   // Log fraud detection event
   if (fraudFlags.length > 0) {
@@ -223,13 +258,16 @@ export async function trackReferralAtSignup(ctx: SignupContext): Promise<Referra
  * @returns true if credits were applied, false if the referral was not eligible.
  */
 export async function creditReferralOnFirstPayment(refereeId: string): Promise<boolean> {
+  if (!isReferralEnabled()) return false;
+
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
 
-    // Find the pending referral for this referee
+    // Find the pending referral for this referee. FOR UPDATE serialises the
+    // gift.service and payments-callback paths so the reward is granted once.
     const { rows: referralRows } = await client.query(
-      "SELECT * FROM referrals WHERE referee_id = $1 AND status = 'pending' LIMIT 1",
+      "SELECT * FROM referrals WHERE referee_id = $1 AND status = 'pending' LIMIT 1 FOR UPDATE",
       [refereeId]
     );
 
@@ -252,19 +290,18 @@ export async function creditReferralOnFirstPayment(refereeId: string): Promise<b
       return false;
     }
 
-    // Credit the referrer ₦500
+    const rewardNgn = getRewardAmountNgn();
+
+    // Credit the referrer
     await client.query(
       "INSERT INTO referral_credits (id, user_id, amount_ngn, source_referral_id, type, expires_at) VALUES ($1, $2, $3, $4, 'referral_bonus', NOW() + INTERVAL '90 days')",
-      [randomUUID(), referral.referrer_id, REFERRAL_BONUS_NGN, referral.id]
+      [randomUUID(), referral.referrer_id, rewardNgn, referral.id]
     );
 
-    // Notify the referrer that their reward has been credited
-    await notifyReferrerOfCredit(referral.referrer_id, REFERRAL_BONUS_NGN);
-
-    // Credit the referee ₦500
+    // Credit the referee
     await client.query(
       "INSERT INTO referral_credits (id, user_id, amount_ngn, source_referral_id, type, expires_at) VALUES ($1, $2, $3, $4, 'referral_bonus', NOW() + INTERVAL '90 days')",
-      [randomUUID(), referral.referee_id, REFERRAL_BONUS_NGN, referral.id]
+      [randomUUID(), referral.referee_id, rewardNgn, referral.id]
     );
 
     // Mark referral as credited
@@ -276,10 +313,13 @@ export async function creditReferralOnFirstPayment(refereeId: string): Promise<b
     // Audit log
     await client.query(
       "INSERT INTO referral_audit (id, referral_id, event, details) VALUES ($1, $2, 'credit', $3)",
-      [randomUUID(), referral.id, JSON.stringify({ amount: REFERRAL_BONUS_NGN })]
+      [randomUUID(), referral.id, JSON.stringify({ amount: rewardNgn })]
     );
 
     await client.query("COMMIT");
+
+    // Notify only after commit so the referrer is never told about a rolled-back credit
+    await notifyReferrerOfCredit(referral.referrer_id, rewardNgn);
     return true;
   } catch (err) {
     await client.query("ROLLBACK");
@@ -308,14 +348,56 @@ async function notifyReferrerOfCredit(referrerId: string, amountNgn: number): Pr
     if (!email) return;
 
     const { sendReferralCreditEmail } = await import("@/lib/email");
-    await sendReferralCreditEmail({
-      to: email,
-      name: rows[0]?.display_name ?? "there",
-      amountNgn,
+    await sendReferralCreditEmail(email, {
+      referrerName: rows[0]?.display_name ?? "there",
+      rewardAmountNgn: amountNgn,
     });
   } catch (err) {
     console.error("[referral] notifyReferrerOfCredit failed:", err);
   }
+}
+
+// ─── Referrer Stats ──────────────────────────────────────────────────────────
+
+export interface ReferralStats {
+  /** Number of users this user has referred (any status). */
+  referralCount: number;
+  /** Reward value still awaiting credit (pending or under fraud review), NGN. */
+  pendingRewardsNgn: number;
+  /** Reward value already credited to this user as referrer, NGN. */
+  paidRewardsNgn: number;
+}
+
+/**
+ * Returns referral counts and reward totals for a referrer.
+ *
+ * @param userId - The referrer's UUID.
+ * @returns Referral count plus pending and paid reward totals in NGN.
+ */
+export async function getReferralStats(userId: string): Promise<ReferralStats> {
+  const { rows: countRows } = await pool.query<{ referral_count: number; pending_count: number }>(
+    `SELECT COUNT(*)::int AS referral_count,
+            COUNT(*) FILTER (WHERE status IN ('pending', 'eligible', 'flagged'))::int AS pending_count
+       FROM referrals
+      WHERE referrer_id = $1`,
+    [userId]
+  );
+
+  const { rows: paidRows } = await pool.query<{ total: string }>(
+    `SELECT COALESCE(SUM(rc.amount_ngn), 0) AS total
+       FROM referral_credits rc
+       JOIN referrals r ON r.id = rc.source_referral_id
+      WHERE rc.user_id = $1
+        AND r.referrer_id = $1
+        AND rc.type = 'referral_bonus'`,
+    [userId]
+  );
+
+  return {
+    referralCount: countRows[0].referral_count,
+    pendingRewardsNgn: countRows[0].pending_count * getRewardAmountNgn(),
+    paidRewardsNgn: parseFloat(paidRows[0].total),
+  };
 }
 
 // ─── Credit Usage ────────────────────────────────────────────────────────────
