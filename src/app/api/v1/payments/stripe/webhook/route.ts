@@ -29,15 +29,29 @@ import Stripe from "stripe";
 import { updateGiftStatus } from "@/server/services/gift.service";
 import { createAuditLog } from "@/server/services/audit.service";
 import { getStripeClient } from "@/lib/stripe";
+import { serverConfig } from "@/server/config";
+import {
+  startTimer,
+  recordWebhookSuccess,
+  recordWebhookFailure,
+  recordStatusTransition,
+} from "@/lib/metrics";
 import type { ApiResponse } from "@/types";
 
 // Next.js App Router does not pre-parse the body, so Stripe can read raw bytes.
 
+const IDEMPOTENCY_TTL_SECONDS = 86_400; // 24 hours
+
 export async function POST(req: NextRequest) {
+  const elapsed = startTimer();
+
   // ── H-8 gate: STRIPE_WEBHOOK_SECRET must be set in production ─────────────
-  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+  // Guard is inside the handler so a missing env var is a 500 at request time,
+  // not a module-level crash that breaks the build. Loaded from serverConfig
+  // (validated/zod-parsed) rather than process.env directly (issue #512).
+  const webhookSecret = serverConfig.stripe.webhookSecret;
   if (!webhookSecret) {
-    console.error("[stripe-webhook] STRIPE_WEBHOOK_SECRET is not configured");
+    recordWebhookFailure("stripe", "unknown", elapsed(), "missing_webhook_secret");
     return NextResponse.json<ApiResponse<never>>(
       { success: false, error: "Stripe webhook secret not configured" },
       { status: 500 }
@@ -46,6 +60,7 @@ export async function POST(req: NextRequest) {
 
   const sig = req.headers.get("stripe-signature");
   if (!sig) {
+    recordWebhookFailure("stripe", "unknown", elapsed(), "missing_signature_header");
     return NextResponse.json<ApiResponse<never>>(
       { success: false, error: "Missing Stripe-Signature header" },
       { status: 400 }
@@ -58,83 +73,96 @@ export async function POST(req: NextRequest) {
     event = getStripeClient().webhooks.constructEvent(rawBody, sig, webhookSecret);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Invalid signature";
+    recordWebhookFailure("stripe", "unknown", elapsed(), "signature_verification_failed", err);
     return NextResponse.json<ApiResponse<never>>(
       { success: false, error: `Webhook signature verification failed: ${message}` },
       { status: 400 }
     );
   }
 
-  // ── Route event to handler ─────────────────────────────────────────────────
-  switch (event.type) {
-    case "payment_intent.succeeded": {
-      const intent = event.data.object as Stripe.PaymentIntent;
-      const giftId = intent.metadata?.giftId;
-      if (giftId) {
-        await updateGiftStatus(giftId, "locked");
-        await createAuditLog({
-          eventType: "payment_received",
-          giftId,
-          userId: intent.metadata?.senderId,
-          amountNgn: intent.metadata?.amountNgn ? Number(intent.metadata.amountNgn) : undefined,
-          amountUsdc: intent.metadata?.amountUsdc,
-          metadata: {
-            provider: "stripe",
-            paymentIntentId: intent.id,
-            amountCents: intent.amount,
-            currency: intent.currency,
-          },
-        });
+  const eventType = event.type;
+
+  try {
+    // ── Route event to handler ───────────────────────────────────────────────
+    switch (eventType) {
+      case "payment_intent.succeeded": {
+        const intent = event.data.object as Stripe.PaymentIntent;
+        const giftId = intent.metadata?.giftId;
+        if (giftId) {
+          await updateGiftStatus(giftId, "locked");
+          recordStatusTransition(giftId, "pending_payment", "locked", "webhook:stripe");
+          await createAuditLog({
+            eventType: "payment_received",
+            giftId,
+            userId: intent.metadata?.senderId,
+            amountNgn: intent.metadata?.amountNgn ? Number(intent.metadata.amountNgn) : undefined,
+            amountUsdc: intent.metadata?.amountUsdc,
+            metadata: {
+              provider: "stripe",
+              paymentIntentId: intent.id,
+              amountCents: intent.amount,
+              currency: intent.currency,
+            },
+          });
+        }
+        break;
       }
-      break;
+
+      case "payment_intent.payment_failed": {
+        const intent = event.data.object as Stripe.PaymentIntent;
+        const giftId = intent.metadata?.giftId;
+        if (giftId) {
+          await updateGiftStatus(giftId, "cancelled");
+          await createAuditLog({
+            eventType: "payment_failed",
+            giftId,
+            userId: intent.metadata?.senderId,
+            metadata: {
+              provider: "stripe",
+              paymentIntentId: intent.id,
+              failureMessage: intent.last_payment_error?.message ?? "unknown",
+            },
+          });
+        }
+        break;
+      }
+
+      case "charge.refunded": {
+        const charge = event.data.object as Stripe.Charge;
+        // paymentIntentId stored in charge.payment_intent; metadata on the
+        // linked PaymentIntent holds giftId. We use charge.metadata as a
+        // fallback if Stripe copies it.
+        const giftId = (charge.metadata as Record<string, string> | undefined)?.giftId ?? null;
+        if (giftId) {
+          await updateGiftStatus(giftId, "cancelled");
+          await createAuditLog({
+            eventType: "gift_refunded",
+            giftId,
+            metadata: {
+              provider: "stripe",
+              chargeId: charge.id,
+              amountRefundedCents: charge.amount_refunded,
+            },
+          });
+        }
+        break;
+      }
+
+      default:
+        // All unhandled event types are safely ignored.
+        break;
     }
 
-    case "payment_intent.payment_failed": {
-      const intent = event.data.object as Stripe.PaymentIntent;
-      const giftId = intent.metadata?.giftId;
-      if (giftId) {
-        await updateGiftStatus(giftId, "cancelled");
-        await createAuditLog({
-          eventType: "payment_failed",
-          giftId,
-          userId: intent.metadata?.senderId,
-          metadata: {
-            provider: "stripe",
-            paymentIntentId: intent.id,
-            failureMessage: intent.last_payment_error?.message ?? "unknown",
-          },
-        });
-      }
-      break;
-    }
-
-    case "charge.refunded": {
-      const charge = event.data.object as Stripe.Charge;
-      // paymentIntentId stored in charge.payment_intent; metadata on the
-      // linked PaymentIntent holds giftId. We use charge.metadata as a
-      // fallback if Stripe copies it.
-      const giftId = (charge.metadata as Record<string, string> | undefined)?.giftId ?? null;
-      if (giftId) {
-        await updateGiftStatus(giftId, "cancelled");
-        await createAuditLog({
-          eventType: "gift_refunded",
-          giftId,
-          metadata: {
-            provider: "stripe",
-            chargeId: charge.id,
-            amountRefundedCents: charge.amount_refunded,
-          },
-        });
-      }
-      break;
-    }
-
-    default:
-      // All unhandled event types are safely ignored.
-      break;
+    recordWebhookSuccess("stripe", eventType, elapsed(), "processed");
+    return NextResponse.json<ApiResponse<{ received: boolean }>>({
+      success: true,
+      data: { received: true },
+    });
+  } catch (err) {
+    recordWebhookFailure("stripe", eventType, elapsed(), "processing_error", err);
+    return NextResponse.json<ApiResponse<never>>(
+      { success: false, error: "Internal error processing webhook" },
+      { status: 500 }
+    );
   }
-
-  return NextResponse.json<ApiResponse<{ received: boolean }>>({
-    success: true,
-    data: { received: true },
-  });
 }

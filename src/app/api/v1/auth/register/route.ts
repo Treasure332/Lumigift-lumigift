@@ -1,53 +1,54 @@
 import { NextRequest, NextResponse } from "next/server";
 import pool from "@/lib/db";
-import { normalizePhone } from "@/lib/phone";
-import { withErrorHandler, withCsrf } from "@/server/middleware";
+import { withErrorHandler, withCsrf, validateBody } from "@/server/middleware";
 import { validateInvitationToken, acceptInvitation } from "@/server/services/invitation.service";
-import { randomUUID } from "crypto";
+import { createAuditLog } from "@/server/services/audit.service";
+import { createHash, randomUUID } from "crypto";
+import { registerSchema } from "@/types/schemas";
 import type { ApiResponse } from "@/types";
 
-const registerSchema = {
-  phone: (val: string) => normalizePhone(val),
-  displayName: (val: string) => typeof val === "string" && val.length >= 2,
-  invitationToken: (val: string) => typeof val === "string" && val.length > 0,
-};
+/** Directs the user to the login flow instead of registration. */
+const DUPLICATE_ERROR = "This phone number is already registered. Please log in instead.";
+
+const PG_UNIQUE_VIOLATION = "23505";
+
+function hashPhone(phone: string): string {
+  return createHash("sha256").update(phone).digest("hex");
+}
+
+async function logDuplicateAttempt(phoneHash: string): Promise<void> {
+  try {
+    await createAuditLog({
+      eventType: "registration_duplicate_attempt",
+      metadata: { phoneHash },
+    });
+  } catch (error) {
+    // Audit logging must never block the duplicate response.
+    console.error("[register] Failed to write duplicate-attempt audit log:", error);
+  }
+}
+
+async function duplicateResponse(phoneHash: string) {
+  await logDuplicateAttempt(phoneHash);
+  return NextResponse.json<ApiResponse<never>>(
+    { success: false, error: DUPLICATE_ERROR },
+    { status: 409 }
+  );
+}
 
 export const POST = withErrorHandler(
   withCsrf(async (req: NextRequest) => {
-    const body = await req.json();
+    const validation = await validateBody(req, registerSchema);
+    if (!validation.success) return validation.response;
+    const { phone, displayName, invitationToken } = validation.data;
+    const phoneHash = hashPhone(phone);
 
-    const phone = normalizePhone(String(body?.phone ?? ""));
-    const displayName = String(body?.displayName ?? "").trim();
-    const invitationToken = String(body?.invitationToken ?? "").trim();
-
-    if (!phone) {
-      return NextResponse.json<ApiResponse<never>>(
-        { success: false, error: "Invalid phone number" },
-        { status: 400 }
-      );
-    }
-
-    if (displayName.length < 2) {
-      return NextResponse.json<ApiResponse<never>>(
-        { success: false, error: "Name must be at least 2 characters" },
-        { status: 400 }
-      );
-    }
-
-    // Check if phone is already registered
     const { rows: existingUsers } = await pool.query(
-      "SELECT 1 FROM users WHERE phone = $1 LIMIT 1",
-      [phone]
+      "SELECT 1 FROM users WHERE phone_hash = $1 AND deleted_at IS NULL LIMIT 1",
+      [phoneHash]
     );
+    if (existingUsers.length > 0) return await duplicateResponse(phoneHash);
 
-    if (existingUsers.length > 0) {
-      return NextResponse.json<ApiResponse<never>>(
-        { success: false, error: "This phone number is already registered" },
-        { status: 409 }
-      );
-    }
-
-    // If invitation token is provided, validate it
     let invitationId: string | null = null;
     if (invitationToken) {
       const invitation = await validateInvitationToken(invitationToken);
@@ -58,7 +59,6 @@ export const POST = withErrorHandler(
         );
       }
 
-      // Verify the phone matches the invitation
       if (invitation.recipientPhone !== phone) {
         return NextResponse.json<ApiResponse<never>>(
           { success: false, error: "Phone number does not match invitation" },
@@ -69,33 +69,29 @@ export const POST = withErrorHandler(
       invitationId = invitation.id;
     }
 
-    // Create the user
     const userId = randomUUID();
     try {
-      await pool.query("INSERT INTO users (id, phone, display_name) VALUES ($1, $2, $3)", [
-        userId,
-        phone,
-        displayName,
-      ]);
-
-      // If there was an invitation, mark it as accepted
-      if (invitationId) {
-        await acceptInvitation(invitationId);
-      }
-
-      return NextResponse.json<ApiResponse<{ userId: string; phone: string }>>(
-        {
-          success: true,
-          data: { userId, phone },
-        },
-        { status: 201 }
+      await pool.query(
+        "INSERT INTO users (id, phone, phone_hash, display_name) VALUES ($1, $2, $3, $4)",
+        [userId, phone, phoneHash, displayName]
       );
     } catch (error) {
+      // Concurrent registration with the same phone hits the unique index.
+      if ((error as { code?: string }).code === PG_UNIQUE_VIOLATION) {
+        return await duplicateResponse(phoneHash);
+      }
       console.error("[register] Error creating user:", error);
       return NextResponse.json<ApiResponse<never>>(
         { success: false, error: "Failed to create user account" },
         { status: 500 }
       );
     }
+
+    if (invitationId) await acceptInvitation(invitationId);
+
+    return NextResponse.json<ApiResponse<{ userId: string; phone: string }>>(
+      { success: true, data: { userId, phone } },
+      { status: 201 }
+    );
   })
 );

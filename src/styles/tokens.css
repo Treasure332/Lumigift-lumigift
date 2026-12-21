@@ -17,20 +17,21 @@
   --color-bg: #0d0d14;
   --color-bg-surface: #16161f;
   --color-bg-elevated: #1e1e2a;
+  --color-bg-nav: rgba(13, 13, 20, 0.85);
   --color-border: #2a2a3a;
   --color-border-subtle: #1e1e2a;
 
   /* Text */
   --color-text-primary: #f0f0f5;
   --color-text-secondary: #9898b0;
-  --color-text-muted: #5a5a72;
+  --color-text-muted: #8a8aa3;
   --color-text-inverse: #0d0d14;
 
   /* Semantic */
   --color-success: #22c55e;
   --color-warning: #f59e0b;
-  --color-error: #ef4444;
-  --color-info: #3b82f6;
+  --color-error: #f87171;
+  --color-info: #60a5fa;
 
   /* Typography */
   --font-sans: var(--font-inter, "Inter"), system-ui, -apple-system, sans-serif;
@@ -87,6 +88,24 @@
   --transition-fast: 120ms ease;
   --transition-base: 200ms ease;
   --transition-slow: 350ms ease;
+  /* Used as a safe fallback when reduced-motion is preferred */
+  --transition-instant: 0.01ms;
+
+  /* Animation durations */
+  --duration-fast: 150ms;
+  --duration-base: 300ms;
+  --duration-slow: 500ms;
+
+  /* Pulse animation for skeleton loaders */
+  @keyframes pulse {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.5;
+    }
+  }
 
   /* Layout */
   --max-width-sm: 640px;
@@ -94,22 +113,49 @@
   --max-width-lg: 1024px;
   --max-width-xl: 1280px;
   --max-width-content: 720px;
+
+  /* Z-index layering — single source of truth for stacking order (#496).
+     Higher values paint on top. Keep every overlay component referencing
+     these tokens instead of hard-coded integers.
+       1. --z-base      : default page content
+       2. --z-navbar    : sticky navbar / header
+       3. --z-dropdown  : navbar dropdown menus and popovers
+       4. --z-overlay   : modal/backdrop overlays
+       5. --z-toast     : toasts must sit above every overlay/dropdown layer */
+  --z-base: 0;
+  --z-navbar: 50;
+  --z-dropdown: 60;
+  --z-overlay: 100;
+  --z-toast: 1000;
 }
 
 /* ── Light theme ──────────────────────────────────────────────────────────── */
 [data-theme="light"] {
   --color-scheme: light;
 
+  /* Brand — darkened for ≥ 4.5:1 contrast on light backgrounds (#474) */
+  --color-brand-primary: #5a2ee0;
+  --color-brand-primary-hover: #4a24bd;
+  --color-brand-secondary: #d64545;
+  --color-brand-accent: #b8860b;
+
   --color-bg: #f5f5fa;
   --color-bg-surface: #ffffff;
   --color-bg-elevated: #eeeef5;
+  --color-bg-nav: rgba(245, 245, 250, 0.85);
   --color-border: #d0d0e0;
   --color-border-subtle: #e4e4f0;
 
   --color-text-primary: #0d0d14;
   --color-text-secondary: #4a4a62;
-  --color-text-muted: #8888a0;
+  --color-text-muted: #62627a;
   --color-text-inverse: #f0f0f5;
+
+  /* Darker status colours keep ≥ 4.5:1 on light backgrounds (#371) */
+  --color-success: #166534;
+  --color-warning: #92400e;
+  --color-error: #b91c1c;
+  --color-info: #1d4ed8;
 
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.08);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.1);
@@ -122,16 +168,29 @@
   :root:not([data-theme="dark"]) {
     --color-scheme: light;
 
+    /* Brand — darkened for ≥ 4.5:1 contrast on light backgrounds (#474) */
+    --color-brand-primary: #5a2ee0;
+    --color-brand-primary-hover: #4a24bd;
+    --color-brand-secondary: #d64545;
+    --color-brand-accent: #b8860b;
+
     --color-bg: #f5f5fa;
     --color-bg-surface: #ffffff;
     --color-bg-elevated: #eeeef5;
+    --color-bg-nav: rgba(245, 245, 250, 0.85);
     --color-border: #d0d0e0;
     --color-border-subtle: #e4e4f0;
 
     --color-text-primary: #0d0d14;
     --color-text-secondary: #4a4a62;
-    --color-text-muted: #8888a0;
+    --color-text-muted: #62627a;
     --color-text-inverse: #f0f0f5;
+
+    /* Darker status colours keep ≥ 4.5:1 on light backgrounds (#371) */
+    --color-success: #166534;
+    --color-warning: #92400e;
+    --color-error: #b91c1c;
+    --color-info: #1d4ed8;
 
     --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.08);
     --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.1);

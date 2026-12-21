@@ -4,9 +4,37 @@ info:
   description: |
     REST API for Lumigift — time-locked cash gifts on the Stellar blockchain.
 
-    **Authentication:** Most endpoints require a valid NextAuth.js session cookie.
-    Obtain a session by completing the phone OTP flow (`POST /api/v1/auth/send-otp`
-    followed by NextAuth credentials sign-in).
+    ## Authentication
+
+    Most endpoints require a valid NextAuth.js session cookie.
+    Complete the phone OTP flow to obtain a session:
+
+    1. `POST /api/v1/auth/send-otp` — request an OTP via SMS
+    2. `POST /api/v1/auth/[...nextauth]` — exchange OTP for a session cookie
+
+    The session cookie (`next-auth.session-token`) is set automatically by the
+    browser after a successful sign-in.
+
+    ## CSRF Protection
+
+    All state-mutating requests (`POST`, `PUT`, `DELETE`) must include a valid
+    CSRF token in the `x-csrf-token` header. Obtain the token from
+    `GET /api/v1/csrf`. The `useCsrf` React hook handles this automatically
+    in the frontend.
+
+    ## Response Envelope
+
+    Every response is wrapped in a standard envelope:
+
+    **Success:** `{ "success": true, "data": { ... } }`
+
+    **Error:** `{ "success": false, "error": "message", "code": "ERROR_CODE", "correlationId": "..." }`
+
+    ## Response Headers
+
+    Every response includes:
+    - `X-API-Version: v1` — API version
+    - `x-correlation-id: <id>` — request trace ID (include in bug reports)
 
     **Base URL:** `https://www.lumigift.com`
   version: 1.0.0
@@ -22,7 +50,7 @@ servers:
 
 tags:
   - name: Auth
-    description: Phone OTP authentication
+    description: Phone OTP authentication and session management
   - name: Gifts
     description: Gift lifecycle — create, read, cancel, claim
   - name: Payments
@@ -31,11 +59,45 @@ tags:
     description: Media upload helpers
   - name: Cron
     description: Internal scheduler endpoints (Bearer token required)
+  - name: Admin
+    description: Admin-only gift management, audit log access, and moderation
+  - name: Health
+    description: Service health check
 
 paths:
+  /api/v1/csrf:
+    get:
+      tags: [Auth]
+      summary: Get CSRF token
+      description: |
+        Returns a signed CSRF token scoped to the current session. Include
+        the token in the `x-csrf-token` header on all state-mutating requests
+        (`POST`, `PUT`, `DELETE`). Tokens expire after 1 hour.
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: CSRF token
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          csrfToken:
+                            type: string
+                            example: "a1b2c3d4..."
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
   /api/v1/auth/send-otp:
     post:
       tags: [Auth]
+      security: []
       summary: Send OTP to a phone number
       description: |
         Sends a one-time password via SMS. Always returns the same success body
@@ -57,22 +119,35 @@ paths:
       responses:
         "200":
           description: OTP sent (or silently dropped if number is not registered)
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/SuccessResponse"
-              example:
-                success: true
-                data:
-                  message: "If this number is registered, an OTP has been sent."
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          message:
+                            type: string
+                            example: "If this number is registered, an OTP has been sent."
         "400":
           $ref: "#/components/responses/BadRequest"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
         "429":
           $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
 
   /api/v1/auth/report-login:
     get:
       tags: [Auth]
+      security: []
       summary: Report a suspicious login (SMS link)
       description: Called when a user taps the "this wasn't me" link in the login SMS.
       parameters:
@@ -90,15 +165,21 @@ paths:
       responses:
         "200":
           description: Report received
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/SuccessResponse"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
     post:
       tags: [Auth]
       summary: Report a suspicious login (JSON body)
+      security: []
       requestBody:
         required: true
         content:
@@ -114,18 +195,23 @@ paths:
       responses:
         "200":
           description: Report received
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/SuccessResponse"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
 
   /api/v1/gifts:
     get:
       tags: [Gifts]
       summary: List gifts sent by the authenticated user
-      description: Returns a cursor-paginated list of gifts (10 per page).
+      description: Returns a stable cursor-paginated list of gifts (10 per page). Cursors are opaque, signed, and bound to the authenticated sender.
       security:
         - sessionCookie: []
       parameters:
@@ -138,6 +224,9 @@ paths:
       responses:
         "200":
           description: Paginated gift list
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
           content:
             application/json:
               schema:
@@ -147,6 +236,7 @@ paths:
                     properties:
                       data:
                         type: object
+                        required: [gifts, nextCursor]
                         properties:
                           gifts:
                             type: array
@@ -155,8 +245,12 @@ paths:
                           nextCursor:
                             type: string
                             nullable: true
+                            description: Pass this value as `cursor` on the next request.
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "400":
+          description: Cursor is malformed, tampered with, or belongs to another sender.
+          $ref: "#/components/responses/BadRequest"
     post:
       tags: [Gifts]
       summary: Create a new gift
@@ -174,6 +268,9 @@ paths:
       responses:
         "201":
           description: Gift created
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
           content:
             application/json:
               schema:
@@ -183,27 +280,39 @@ paths:
                     properties:
                       data:
                         type: object
+                        required: [gift, paymentUrl]
                         properties:
                           gift:
                             $ref: "#/components/schemas/Gift"
                           paymentUrl:
                             type: string
                             format: uri
+                            description: Paystack payment URL to redirect the user to.
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
 
   /api/v1/gifts/{id}:
     get:
       tags: [Gifts]
       summary: Get a gift by ID (public claim view)
+      security: []
       description: Returns a safe subset of gift fields — no sender PII.
       parameters:
         - $ref: "#/components/parameters/GiftId"
       responses:
         "200":
           description: Gift found
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
           content:
             application/json:
               schema:
@@ -213,8 +322,12 @@ paths:
                     properties:
                       data:
                         $ref: "#/components/schemas/PublicGift"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
     delete:
       tags: [Gifts]
       summary: Cancel a gift
@@ -229,6 +342,9 @@ paths:
       responses:
         "200":
           description: Gift cancelled
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
           content:
             application/json:
               schema:
@@ -246,11 +362,14 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
 
   /api/v1/gifts/{id}/claim:
     post:
       tags: [Gifts]
       summary: Claim a gift
+      security: []
       description: |
         Transfers the locked USDC to the recipient's Stellar address.
         Requires the gift to be in `locked` status and past its unlock time.
@@ -274,6 +393,9 @@ paths:
       responses:
         "200":
           description: Gift claimed — USDC transferred
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
           content:
             application/json:
               schema:
@@ -283,61 +405,100 @@ paths:
                     properties:
                       data:
                         type: object
+                        required: [txHash]
                         properties:
                           txHash:
                             type: string
-                            description: Stellar transaction hash
+                            description: Stellar transaction hash of the USDC transfer
+                            example: "a5b6c7d8e9..."
         "400":
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
 
   /api/v1/payments:
     post:
       tags: [Payments]
       summary: Paystack webhook
+      security: []
       description: |
         Receives `charge.success` events from Paystack.
         Signature verified via HMAC-SHA512 (`x-paystack-signature` header).
-        Idempotent — duplicate references are silently acknowledged.
+        Idempotent — duplicate or concurrent event IDs have no side effects
+        (protected by atomic Redis SET NX on the payment reference).
       parameters:
         - name: x-paystack-signature
           in: header
           required: true
           schema:
             type: string
+            description: HMAC-SHA512 of the raw request body using the Paystack secret key.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
+              required: [event, data]
               properties:
                 event:
                   type: string
                   example: charge.success
                 data:
                   type: object
+                  required: [reference, status]
                   properties:
                     reference:
                       type: string
+                      description: Unique Paystack payment reference
                     status:
                       type: string
+                      example: success
                     metadata:
                       type: object
                       properties:
                         giftId:
                           type: string
+                          format: uuid
       responses:
         "200":
-          description: Event acknowledged
+          description: Event acknowledged (processed or already-seen duplicate)
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [received]
+                properties:
+                  received:
+                    type: boolean
+                    example: true
+        "400":
+          description: Invalid request body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "401":
-          description: Invalid signature
+          description: Invalid HMAC signature
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
 
   /api/v1/payments/callback:
     get:
       tags: [Payments]
       summary: Paystack redirect callback
+      security: []
       description: Paystack redirects the user here after payment. Verifies payment and redirects to success or failure page.
       parameters:
         - name: reference
@@ -345,39 +506,71 @@ paths:
           required: true
           schema:
             type: string
+            description: Paystack payment reference
         - name: giftId
           in: query
           required: true
           schema:
             type: string
+            format: uuid
       responses:
         "302":
-          description: Redirect to success or failure page
+          description: Redirect to success (`/gift/{id}/success`) or failure page
+        "400":
+          description: Missing required query parameters — redirects to `/error?code=bad_callback`
 
   /api/v1/payments/stripe/webhook:
     post:
       tags: [Payments]
       summary: Stripe webhook
+      security: []
       description: |
         Receives `payment_intent.succeeded` events from Stripe.
         Signature verified via `stripe-signature` header.
+        Idempotent — duplicate event IDs have no side effects
+        (protected by atomic Redis SET NX on `event.id`).
       parameters:
         - name: stripe-signature
           in: header
           required: true
           schema:
             type: string
+            description: Stripe webhook signature for payload verification.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
+              description: Raw Stripe Event object
       responses:
         "200":
-          description: Event acknowledged
+          description: Event acknowledged (processed or already-seen duplicate)
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [received]
+                        properties:
+                          received:
+                            type: boolean
+                            example: true
         "400":
-          description: Invalid signature or payload
+          description: Invalid Stripe signature or malformed payload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
 
   /api/v1/uploads:
     post:
@@ -386,6 +579,8 @@ paths:
       description: |
         Uploads an image to Cloudinary. Accepts JPEG, PNG, WebP, or GIF up to 5 MB.
         Returns the CDN URL and public ID.
+      security:
+        - sessionCookie: []
       requestBody:
         required: true
         content:
@@ -400,6 +595,9 @@ paths:
       responses:
         "200":
           description: Upload successful
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
           content:
             application/json:
               schema:
@@ -409,6 +607,7 @@ paths:
                     properties:
                       data:
                         type: object
+                        required: [url, publicId]
                         properties:
                           url:
                             type: string
@@ -417,21 +616,35 @@ paths:
                             type: string
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "502":
           description: Cloudinary upload failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
 
   /api/v1/uploads/sign:
     post:
       tags: [Uploads]
-      summary: Get a signed Cloudinary upload params
+      summary: Get signed Cloudinary upload params
       description: Returns a signed timestamp and params for a direct client-side Cloudinary upload.
+      security:
+        - sessionCookie: []
       responses:
         "200":
           description: Signed upload parameters
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
           content:
             application/json:
               schema:
                 type: object
+                required: [signature, timestamp, folder, apiKey, cloudName]
                 properties:
                   signature:
                     type: string
@@ -443,20 +656,912 @@ paths:
                     type: string
                   cloudName:
                     type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/admin/gifts:
+    get:
+      tags: [Admin]
+      summary: List gifts for administrators
+      description: Returns a filtered, cursor-paginated list. Requires an authenticated admin session.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: search
+          in: query
+          schema:
+            type: string
+          description: Case-insensitive search in recipient name.
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/GiftStatus"
+        - name: cursor
+          in: query
+          schema:
+            type: string
+          description: Gift ID returned as `nextCursor` by the previous page.
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            maximum: 100
+            default: 20
+      responses:
+        "200":
+          description: Gift page
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/AdminGiftPage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/admin/gifts/{id}:
+    get:
+      tags: [Admin]
+      summary: Get a gift by ID for administrators
+      description: Returns the complete gift record. Requires an authenticated admin session.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/GiftId"
+      responses:
+        "200":
+          description: Gift found
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Gift"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Gift does not exist.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                success: false
+                error: Gift not found
+                code: GIFT_NOT_FOUND
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/admin/audit-logs:
+    get:
+      tags: [Admin]
+      summary: Query audit logs
+      description: Returns audit events filtered by actor, gift, event type, and time range. Requires an authenticated admin session.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: userId
+          in: query
+          schema:
+            type: string
+        - name: giftId
+          in: query
+          schema:
+            type: string
+        - name: eventType
+          in: query
+          schema:
+            $ref: "#/components/schemas/AuditEventType"
+        - name: startDate
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: endDate
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: Matching audit logs and total result count
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/AuditLogPage"
+        "400":
+          description: Invalid query parameter.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                success: false
+                error: Invalid eventType
+                code: VALIDATION_ERROR
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/admin/moderation:
+    get:
+      tags: [Admin]
+      summary: List moderation reports
+      description: Returns pending and resolved reports, newest first. Requires an authenticated admin session.
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: Moderation reports
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/MessageReport"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+    post:
+      tags: [Admin]
+      summary: Resolve a moderation report
+      description: Approves or removes reported content. Requires an authenticated admin session.
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reportId, action]
+              properties:
+                reportId:
+                  type: string
+                  description: Moderation report identifier.
+                action:
+                  type: string
+                  enum: [approved, removed]
+      responses:
+        "200":
+          description: Report resolved
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/MessageReport"
+        "400":
+          description: Missing report ID or unsupported action.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                success: false
+                error: action must be one of approved, removed
+                code: VALIDATION_ERROR
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Report does not exist.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                success: false
+                error: Report not found
+                code: GIFT_NOT_FOUND
+        "500":
+          $ref: "#/components/responses/InternalServerError"
 
   /api/v1/cron/unlock:
     get:
       tags: [Cron]
       summary: Process gift unlocks
       description: |
-        Finds all `locked` gifts past their unlock time and transfers USDC to recipients.
-        Called by Vercel Cron or an external scheduler every minute.
+        Finds all `locked` gifts past their unlock time and transitions them to
+        `unlocked`. Uses `SELECT … FOR UPDATE SKIP LOCKED` so concurrent
+        scheduler runs are safe and each gift is processed exactly once.
         Requires `Authorization: Bearer <CRON_SECRET>`.
       security:
         - cronBearer: []
       responses:
         "200":
           description: Unlock run complete
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [processed, durationMs]
+                        properties:
+                          processed:
+                            type: integer
+                            description: Number of gifts unlocked in this run
+                          durationMs:
+                            type: integer
+                            description: Wall-clock time of the run in milliseconds
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/cron/expire:
+    get:
+      tags: [Cron]
+      summary: Expire unclaimed gifts
+      description: Processes unlocked gifts that have remained unclaimed for more than 365 days, including the configured sender refund and notification flow.
+      security:
+        - cronBearer: []
+      responses:
+        "200":
+          description: Expiry run complete
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [expired]
+                        properties:
+                          message:
+                            type: string
+                            example: Expiry check complete
+                          durationMs:
+                            type: integer
+                            description: Wall-clock time of the run in milliseconds
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/health:
+    get:
+      tags: [Health]
+      summary: Service health check
+      security: []
+      description: Returns the health status of the API service and its dependencies.
+      responses:
+        "200":
+          description: Service is healthy
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    enum: [ok]
+        "503":
+          description: Service is degraded or unhealthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [degraded, error]
+                  details:
+                    type: object
+
+  /api/v1/cron/reconcile:
+    get:
+      tags: [Cron]
+      summary: Reconcile pending payments
+      description: |
+        Polls Paystack for pending gifts, retries recoverable cases, and reports
+        dead-lettered gifts.
+        Requires `Authorization: Bearer <CRON_SECRET>`.
+      security:
+        - cronBearer: []
+      responses:
+        "200":
+          description: Reconciliation run complete
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/ReconcileResult"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/cron/index-events:
+    get:
+      tags: [Cron]
+      summary: Index Soroban contract events
+      description: |
+        Fetches recent events from the Soroban escrow contract and persists them
+        to the database for query performance. Requires `Authorization: Bearer <CRON_SECRET>`.
+      security:
+        - cronBearer: []
+      responses:
+        "200":
+          description: Indexing run complete
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/admin/gifts/export:
+    get:
+      tags: [Admin]
+      summary: Export gifts as CSV
+      description: |
+        Streams a CSV export of gifts matching the supplied filters.
+        Requires an authenticated admin session; non-admin requests receive 403.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/GiftStatus"
+          description: Filter by gift status.
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date-time
+          description: Filter gifts created at or after this ISO timestamp (inclusive).
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date-time
+          description: Filter gifts created at or before this ISO timestamp (inclusive).
+        - name: search
+          in: query
+          schema:
+            type: string
+          description: Case-insensitive match on recipient name.
+      responses:
+        "200":
+          description: CSV export of matching gifts
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+            Content-Disposition:
+              schema:
+                type: string
+              description: Attachment filename for the export.
+          content:
+            text/csv:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/admin/stats:
+    get:
+      tags: [Admin]
+      summary: Get platform statistics
+      description: Returns aggregate gift and payment metrics. Requires an authenticated admin session.
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: Platform statistics
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/AdminStats"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/admin/users:
+    get:
+      tags: [Admin]
+      summary: List users for administrators
+      description: Returns a cursor-paginated list of users. Requires an authenticated admin session.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: search
+          in: query
+          schema:
+            type: string
+          description: Case-insensitive search on phone or name.
+        - name: cursor
+          in: query
+          schema:
+            type: string
+          description: User ID returned as `nextCursor` by the previous page.
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            maximum: 100
+            default: 20
+      responses:
+        "200":
+          description: User page
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/AdminUserPage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/admin/users/{id}:
+    get:
+      tags: [Admin]
+      summary: Get a user by ID for administrators
+      description: Returns the full user record. Requires an authenticated admin session.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: User found
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/AdminUser"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/gifts/{id}/remind:
+    post:
+      tags: [Gifts]
+      summary: Send a reminder to the recipient
+      description: |
+        Sends an SMS reminder to the gift recipient. Only the sender may trigger
+        a reminder, and only for gifts in `locked` or `unlocked` status.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/GiftId"
+      responses:
+        "200":
+          description: Reminder queued
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/gifts/{id}/receipt:
+    get:
+      tags: [Gifts]
+      summary: Get a gift receipt
+      description: Returns a receipt for a claimed gift. Only the sender may access it.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/GiftId"
+      responses:
+        "200":
+          description: Gift receipt
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/GiftReceipt"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/gifts/{id}/messages:
+    get:
+      tags: [Gifts]
+      summary: List messages attached to a gift
+      description: Returns the message thread for a gift. Accessible to the sender and the recipient.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/GiftId"
+      responses:
+        "200":
+          description: Gift messages
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/GiftMessage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+    post:
+      tags: [Gifts]
+      summary: Post a message to a gift
+      description: Adds a message to the gift thread. Accessible to the sender and the recipient.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/GiftId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [body]
+              properties:
+                body:
+                  type: string
+                  minLength: 1
+                  maxLength: 1000
+      responses:
+        "201":
+          description: Message created
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/GiftMessage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/messages/{id}/report:
+    post:
+      tags: [Gifts]
+      summary: Report a gift message
+      description: Flags a message for moderation review.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Message identifier
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason:
+                  type: string
+                  maxLength: 500
+      responses:
+        "201":
+          description: Report created
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/MessageReport"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/notifications:
+    get:
+      tags: [Auth]
+      summary: List notifications for the authenticated user
+      description: Returns the current user's notifications, newest first.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: unreadOnly
+          in: query
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: Notification list
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/Notification"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/notifications/{id}/read:
+    post:
+      tags: [Auth]
+      summary: Mark a notification as read
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Notification marked read
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/account/export:
+    get:
+      tags: [Auth]
+      summary: Request a data export
+      description: Returns the authenticated user's data as a downloadable JSON archive.
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: User data export
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/account/delete:
+    post:
+      tags: [Auth]
+      summary: Request account deletion
+      description: |
+        Schedules deletion of the authenticated user's account and associated data.
+        Requires a CSRF token.
+      security:
+        - sessionCookie: []
+        - csrfToken: []
+      responses:
+        "200":
+          description: Deletion scheduled
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/cron/cleanup:
+    get:
+      tags: [Cron]
+      summary: Clean up expired sessions and stale records
+      description: Deletes expired sessions, OTPs, and other stale records. Requires `Authorization: Bearer <CRON_SECRET>`.
+      security:
+        - cronBearer: []
+      responses:
+        "200":
+          description: Cleanup run complete
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
           content:
             application/json:
               schema:
@@ -467,25 +1572,14 @@ paths:
                       data:
                         type: object
                         properties:
-                          processed:
+                          deleted:
                             type: integer
                           durationMs:
                             type: integer
         "401":
           $ref: "#/components/responses/Unauthorized"
-
-  /api/v1/cron/expire:
-    get:
-      tags: [Cron]
-      summary: Expire stale pending-payment gifts
-      description: Marks gifts stuck in `pending_payment` as `expired` after a timeout.
-      security:
-        - cronBearer: []
-      responses:
-        "200":
-          description: Expiry run complete
-        "401":
-          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
 
 components:
   securitySchemes:
@@ -493,11 +1587,38 @@ components:
       type: apiKey
       in: cookie
       name: next-auth.session-token
-      description: NextAuth.js session cookie obtained after OTP login.
+      description: |
+        NextAuth.js session cookie obtained after completing the phone OTP flow.
+        Valid for 30 days. Renews automatically on activity.
+    csrfToken:
+      type: apiKey
+      in: header
+      name: x-csrf-token
+      description: |
+        Signed CSRF token required on all state-mutating requests (POST, PUT, DELETE).
+        Obtain from `GET /api/v1/csrf`. Expires after 1 hour.
     cronBearer:
       type: http
       scheme: bearer
-      description: Static secret set in `CRON_SECRET` environment variable.
+      description: |
+        Static secret set in the `CRON_SECRET` environment variable.
+        Include as `Authorization: Bearer <CRON_SECRET>` on cron endpoint requests.
+    adminSession:
+      type: apiKey
+      in: cookie
+      name: next-auth.session-token
+      description: |
+        Admin endpoints require a valid NextAuth.js session cookie whose user
+        has the `admin` role. Non-admin sessions receive `403 FORBIDDEN`.
+
+  headers:
+    X-API-Version:
+      description: |
+        Current API version number. Clients should assert this matches the version
+        they were built against. A change in major version indicates breaking changes.
+      schema:
+        type: integer
+        example: 1
 
   parameters:
     GiftId:
@@ -518,36 +1639,89 @@ components:
           type: boolean
           example: true
         data:
-          description: Response payload (shape varies by endpoint)
+          description: Response payload (shape varies by endpoint — see individual endpoints)
 
     ErrorResponse:
       type: object
-      required: [success, error]
+      required: [success, error, code]
       properties:
         success:
           type: boolean
           example: false
         error:
           type: string
-          example: "Unauthorized"
+          description: Human-readable message. Do not parse — use `code` instead.
+          example: "Gift is not yet unlocked"
+        code:
+          type: string
+          description: Stable machine-readable error code. See docs/api-auth-and-errors.md.
+          enum:
+            - UNAUTHORIZED
+            - FORBIDDEN
+            - BAD_REQUEST
+            - NOT_FOUND
+            - SESSION_EXPIRED
+            - VALIDATION_ERROR
+            - INVALID_PAYLOAD
+            - GIFT_NOT_FOUND
+            - GIFT_ALREADY_CLAIMED
+            - GIFT_NOT_UNLOCKED
+            - GIFT_INVALID_STATE
+            - GIFT_DAILY_LIMIT
+            - PAYMENT_FAILED
+            - PAYMENT_INVALID_SIGNATURE
+            - IDEMPOTENCY_CONFLICT
+            - RATE_SLIPPAGE
+            - RATE_EXPIRED
+            - RATE_LIMIT_EXCEEDED
+            - RATE_LIMITED
+            - INVALID_TRANSITION
+            - INTERNAL_ERROR
+          example: "GIFT_NOT_UNLOCKED"
+        correlationId:
+          type: string
+          description: Request trace ID. Include in bug reports.
+          example: "req_01HXY4Z8ABCD"
 
     Gift:
       type: object
+      required:
+        - id
+        - senderId
+        - recipientPhoneHash
+        - recipientName
+        - amountNgn
+        - amountUsdc
+        - unlockAt
+        - status
+        - createdAt
+        - updatedAt
       properties:
         id:
           type: string
           format: uuid
         senderId:
           type: string
+        recipientPhoneHash:
+          type: string
+          description: SHA-256 hex digest of the recipient phone — never the plaintext number
         recipientName:
           type: string
-        recipientPhone:
+        recipientEmail:
           type: string
+          format: email
+          nullable: true
         amountNgn:
           type: number
+          minimum: 100
+        amountUsdc:
+          type: string
+          description: On-chain USDC amount as a string to preserve Stellar precision (7 decimals)
+          example: "4.2857143"
         message:
           type: string
           nullable: true
+          maxLength: 500
         mediaUrl:
           type: string
           format: uri
@@ -556,15 +1730,52 @@ components:
           type: string
           format: date-time
         status:
+          $ref: "#/components/schemas/GiftStatus"
+        contractId:
           type: string
-          enum: [pending_payment, locked, claimed, cancelled, expired]
+          nullable: true
+          description: Soroban escrow contract address (set when status becomes locked)
+        stellarTxHash:
+          type: string
+          nullable: true
+          description: Stellar transaction hash for the escrow funding
+        claimTxHash:
+          type: string
+          nullable: true
+          description: Stellar transaction hash for the claim payout
         createdAt:
           type: string
           format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    GiftStatus:
+      type: string
+      description: Lifecycle status of a gift
+      enum:
+        - draft
+        - pending_payment
+        - funded
+        - locked
+        - unlocked
+        - claimed
+        - cancelled
+        - expired
+      example: locked
 
     PublicGift:
       type: object
-      description: Safe subset of Gift — no sender PII
+      description: |
+        Safe public view of a gift — excludes sender PII and internal fields.
+        Returned by the unauthenticated GET /api/v1/gifts/{id} endpoint.
+      required:
+        - id
+        - recipientName
+        - amountNgn
+        - amountUsdc
+        - unlockAt
+        - status
       properties:
         id:
           type: string
@@ -573,6 +1784,8 @@ components:
           type: string
         amountNgn:
           type: number
+        amountUsdc:
+          type: string
         message:
           type: string
           nullable: true
@@ -585,7 +1798,15 @@ components:
           format: date-time
         status:
           type: string
-          enum: [pending_payment, locked, claimed, cancelled, expired]
+          enum:
+            - draft
+            - pending_payment
+            - funded
+            - locked
+            - unlocked
+            - claimed
+            - cancelled
+            - expired
 
     CreateGiftRequest:
       type: object
@@ -593,10 +1814,18 @@ components:
       properties:
         recipientName:
           type: string
+          minLength: 1
+          maxLength: 100
           example: "Amaka Obi"
         recipientPhone:
           type: string
+          description: E.164 or local Nigerian format — normalised server-side
           example: "+2348012345678"
+        recipientEmail:
+          type: string
+          format: email
+          nullable: true
+          description: Optional — used to send the recipient an email notification
         amountNgn:
           type: number
           minimum: 100
@@ -612,42 +1841,346 @@ components:
         unlockAt:
           type: string
           format: date-time
-          description: ISO 8601 datetime when the gift unlocks
+          description: ISO 8601 datetime when the gift unlocks (must be in the future)
+        paymentProvider:
+          type: string
+          enum: [paystack, stripe]
+          default: paystack
+
+    AdminGiftPage:
+      type: object
+      required: [gifts, total, nextCursor]
+      properties:
+        gifts:
+          type: array
+          items:
+            $ref: "#/components/schemas/Gift"
+        total:
+          type: integer
+        nextCursor:
+          type: string
+          nullable: true
+        prevCursor:
+          type: string
+          nullable: true
+        page:
+          type: integer
+        pageSize:
+          type: integer
+
+    AdminStats:
+      type: object
+      required: [totalGifts, totalVolumeNgn, claimedGifts, activeGifts]
+      properties:
+        totalGifts:
+          type: integer
+        totalVolumeNgn:
+          type: number
+        claimedGifts:
+          type: integer
+        activeGifts:
+          type: integer
+        byStatus:
+          type: object
+          additionalProperties:
+            type: integer
+
+    AdminUser:
+      type: object
+      required: [id, phone, role, createdAt]
+      properties:
+        id:
+          type: string
+        phone:
+          type: string
+          example: "+2348012345678"
+        name:
+          type: string
+          nullable: true
+        role:
+          type: string
+          enum: [user, admin]
+        createdAt:
+          type: string
+          format: date-time
+
+    AdminUserPage:
+      type: object
+      required: [users, nextCursor]
+      properties:
+        users:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdminUser"
+        nextCursor:
+          type: string
+          nullable: true
+
+    GiftReceipt:
+      type: object
+      required: [giftId, amountNgn, amountUsdc, claimedAt, txHash]
+      properties:
+        giftId:
+          type: string
+          format: uuid
+        amountNgn:
+          type: number
+        amountUsdc:
+          type: string
+        claimedAt:
+          type: string
+          format: date-time
+        txHash:
+          type: string
+
+    GiftMessage:
+      type: object
+      required: [id, giftId, senderId, body, createdAt]
+      properties:
+        id:
+          type: string
+        giftId:
+          type: string
+          format: uuid
+        senderId:
+          type: string
+        body:
+          type: string
+          maxLength: 1000
+        createdAt:
+          type: string
+          format: date-time
+
+    Notification:
+      type: object
+      required: [id, type, read, createdAt]
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+          enum: [gift_locked, gift_unlocked, gift_claimed, gift_expired, reminder]
+        read:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        payload:
+          type: object
+          additionalProperties: true
+
+    AuditEventType:
+      type: string
+      enum: [gift_created, payment_received, gift_funded, gift_claimed, gift_cancelled, payment_failed, gift_refunded, data_export_requested, data_deletion_requested, data_deletion_completed, data_deletion_rejected]
+
+    AuditLog:
+      type: object
+      required: [id, eventType, userId, giftId, amountNgn, amountUsdc, timestamp, ipAddress, userAgent, metadata]
+      properties:
+        id:
+          type: string
+        eventType:
+          $ref: "#/components/schemas/AuditEventType"
+        userId:
+          type: string
+          nullable: true
+        giftId:
+          type: string
+          nullable: true
+        amountNgn:
+          type: number
+          nullable: true
+        amountUsdc:
+          type: string
+          nullable: true
+        timestamp:
+          type: string
+          format: date-time
+        ipAddress:
+          type: string
+          nullable: true
+        userAgent:
+          type: string
+          nullable: true
+        metadata:
+          type: object
+          nullable: true
+          additionalProperties: true
+
+    AuditLogPage:
+      type: object
+      required: [logs, total]
+      properties:
+        logs:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuditLog"
+        total:
+          type: integer
+
+    MessageReport:
+      type: object
+      required: [id, giftId, reporterId, reason, status, createdAt]
+      properties:
+        id:
+          type: string
+        giftId:
+          type: string
+        reporterId:
+          type: string
+        reason:
+          type: string
+        status:
+          type: string
+          enum: [pending, resolved]
+        action:
+          type: string
+          enum: [approved, removed]
+        createdAt:
+          type: string
+          format: date-time
+        resolvedAt:
+          type: string
+          format: date-time
+
+    ReconcileResult:
+      type: object
+      required: [inspected, recovered, failed, pending, deadLettered, errors, durationMs, deadLetteredTotal]
+      properties:
+        inspected:
+          type: integer
+        recovered:
+          type: integer
+        failed:
+          type: integer
+        pending:
+          type: integer
+        deadLettered:
+          type: integer
+        errors:
+          type: array
+          items:
+            type: object
+            required: [giftId, message]
+            properties:
+              giftId:
+                type: string
+              message:
+                type: string
+        durationMs:
+          type: integer
+        deadLetteredTotal:
+          type: integer
 
   responses:
     BadRequest:
       description: Invalid request body or parameters
+      headers:
+        X-API-Version:
+          $ref: "#/components/headers/X-API-Version"
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
+          example:
+            success: false
+            error: "Missing required field: phone"
+            code: BAD_REQUEST
+
     Unauthorized:
       description: Missing or invalid authentication
+      headers:
+        X-API-Version:
+          $ref: "#/components/headers/X-API-Version"
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
+          example:
+            success: false
+            error: "Unauthorized"
+            code: UNAUTHORIZED
+
     Forbidden:
       description: Authenticated but not authorised for this resource
+      headers:
+        X-API-Version:
+          $ref: "#/components/headers/X-API-Version"
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
+          example:
+            success: false
+            error: "Forbidden"
+            code: FORBIDDEN
+
     NotFound:
       description: Resource not found
+      headers:
+        X-API-Version:
+          $ref: "#/components/headers/X-API-Version"
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
+          example:
+            success: false
+            error: "Gift not found"
+            code: NOT_FOUND
+
     Conflict:
-      description: Action not allowed in the current state
+      description: Action not allowed in the current resource state
+      headers:
+        X-API-Version:
+          $ref: "#/components/headers/X-API-Version"
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
+          example:
+            success: false
+            error: "Invalid gift status transition: \"claimed\" → \"locked\""
+            code: INVALID_TRANSITION
+
+    UnprocessableEntity:
+      description: Request body is syntactically valid but semantically invalid
+      headers:
+        X-API-Version:
+          $ref: "#/components/headers/X-API-Version"
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/ErrorResponse"
+              - type: object
+                properties:
+                  details:
+                    type: array
+                    description: Per-field validation errors
+                    items:
+                      type: object
+                      required: [field, message]
+                      properties:
+                        field:
+                          type: string
+                          example: amountNgn
+                        message:
+                          type: string
+                          example: "Must be at least 100"
+          example:
+            success: false
+            error: "Validation failed"
+            code: VALIDATION_ERROR
+            details:
+              - field: amountNgn
+                message: "Must be at least 100"
+
     TooManyRequests:
       description: Rate limit exceeded
       headers:
+        X-API-Version:
+          $ref: "#/components/headers/X-API-Version"
         Retry-After:
           schema:
             type: integer
@@ -656,3 +2189,21 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
+          example:
+            success: false
+            error: "Too many requests — try again later"
+            code: RATE_LIMITED
+
+    InternalServerError:
+      description: Unexpected server error
+      headers:
+        X-API-Version:
+          $ref: "#/components/headers/X-API-Version"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            success: false
+            error: "Internal server error"
+            code: INTERNAL_ERROR

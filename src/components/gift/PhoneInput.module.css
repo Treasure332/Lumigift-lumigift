@@ -1,0 +1,105 @@
+/* PhoneInput.module.css — styles for the E.164-normalising phone input */
+
+.wrapper {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 16px;
+}
+
+.label {
+  font-size: var(--font-size-sm, 0.875rem);
+  font-weight: 500;
+  color: var(--color-text, #1a1a1a);
+  margin-bottom: 4px;
+  display: block;
+}
+
+/* Country selector + input side-by-side */
+.inputRow {
+  display: flex;
+  gap: 0;
+}
+
+.countrySelect {
+  flex-shrink: 0;
+  padding: 10px 8px;
+  font-size: var(--font-size-sm, 0.875rem);
+  color: var(--color-text, #1a1a1a);
+  background: var(--color-surface, #ffffff);
+  border: 1.5px solid var(--color-border, #d1d5db);
+  border-right: none;
+  border-radius: var(--radius-md, 8px) 0 0 var(--radius-md, 8px);
+  outline: none;
+  cursor: pointer;
+  transition: border-color 0.15s ease;
+  appearance: none;
+  min-width: 80px;
+}
+
+.countrySelect:focus {
+  border-color: var(--color-primary, #7c3aed);
+  box-shadow: 0 0 0 3px var(--color-primary-light, rgba(124, 58, 237, 0.15));
+  z-index: 1;
+  position: relative;
+}
+
+/* Text input */
+.input {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 14px;
+  font-size: var(--font-size-base, 1rem);
+  color: var(--color-text, #1a1a1a);
+  background: var(--color-surface, #ffffff);
+  border: 1.5px solid var(--color-border, #d1d5db);
+  border-radius: 0 var(--radius-md, 8px) var(--radius-md, 8px) 0;
+  outline: none;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+  box-sizing: border-box;
+}
+
+.input:focus {
+  border-color: var(--color-primary, #7c3aed);
+  box-shadow: 0 0 0 3px var(--color-primary-light, rgba(124, 58, 237, 0.15));
+}
+
+.inputError {
+  border-color: var(--color-error, #ef4444);
+}
+
+.inputError:focus {
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.15);
+}
+
+/* Normalisation hint */
+.hint {
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--color-success, #16a34a);
+  margin: 0;
+}
+
+.e164 {
+  font-family: var(--font-mono, monospace);
+  font-weight: 600;
+}
+
+.human {
+  color: var(--color-text-muted, #6b7280);
+}
+
+/* Unrecognisable number hint */
+.invalidHint {
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--color-warning, #d97706);
+  margin: 0;
+}
+
+/* Validation error */
+.error {
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--color-error, #ef4444);
+  margin: 0;
+}

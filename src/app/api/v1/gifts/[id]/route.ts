@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { getGiftById, cancelGift, hashPhone } from "@/server/services/gift.service";
-import { refundPayment } from "@/lib/paystack";
+import { getGiftById, hashPhone } from "@/server/services/gift.service";
+import { cancelGiftForSender } from "@/server/services/cancellation.service";
+import { getReaction } from "@/server/services/reaction.service";
 import { withErrorHandler, withCsrf } from "@/server/middleware";
 import type { ApiResponse, Gift } from "@/types";
 
@@ -27,14 +28,17 @@ export const GET = withErrorHandler(async (_req: NextRequest, context: unknown) 
 
   if (!isSender && !isRecipient) {
     // Unauthenticated or unrelated users only see public claim-page fields
+    // Amount, message and media stay hidden until unlock so a shared link
+    // can't spoil the surprise (pentest finding PT-03).
+    const revealed = gift.status === "unlocked" || gift.status === "claimed";
     const safeGift: Partial<Gift> = {
       id: gift.id,
       recipientName: gift.recipientName,
-      amountNgn: gift.amountNgn,
-      message: gift.message,
-      mediaUrl: gift.mediaUrl,
       unlockAt: gift.unlockAt,
       status: gift.status,
+      ...(revealed
+        ? { amountNgn: gift.amountNgn, message: gift.message, mediaUrl: gift.mediaUrl }
+        : {}),
     };
     return NextResponse.json<ApiResponse<Partial<Gift>>>({
       success: true,
@@ -44,6 +48,14 @@ export const GET = withErrorHandler(async (_req: NextRequest, context: unknown) 
 
   // Sender or recipient gets the full gift (minus phone hash)
   const { recipientPhoneHash: _omit, ...fullGift } = gift;
+  const reaction = gift.status === "claimed" ? await getReaction(gift.id) : null;
+  if (reaction) {
+    fullGift.reaction = {
+      emoji: reaction.emoji,
+      message: reaction.message,
+      createdAt: reaction.createdAt,
+    };
+  }
   return NextResponse.json<ApiResponse<Omit<Gift, "recipientPhoneHash">>>({
     success: true,
     data: fullGift,
@@ -71,36 +83,19 @@ export const DELETE = withErrorHandler(
     }
 
     const userId = (session.user as { id: string }).id;
+    // 404 rather than 403 so non-senders can't distinguish other people's gifts
     if (gift.senderId !== userId) {
       return NextResponse.json<ApiResponse<never>>(
-        { success: false, error: "Forbidden" },
-        { status: 403 }
+        { success: false, error: "Gift not found" },
+        { status: 404 }
       );
     }
 
-    if (gift.status !== "locked" && gift.status !== "pending_payment") {
-      return NextResponse.json<ApiResponse<never>>(
-        { success: false, error: "Gift cannot be cancelled in its current state" },
-        { status: 409 }
-      );
-    }
-
-    if (new Date() >= gift.unlockAt) {
-      return NextResponse.json<ApiResponse<never>>(
-        { success: false, error: "Gift unlock time has already passed" },
-        { status: 409 }
-      );
-    }
-
-    // Trigger Paystack refund (reference convention matches gift creation)
-    const paystackRef = `lumigift_${gift.id}`;
-    await refundPayment(paystackRef);
-
-    const cancelled = await cancelGift(gift.id);
+    const cancelled = await cancelGiftForSender(gift);
 
     return NextResponse.json<ApiResponse<Gift>>({
       success: true,
-      data: cancelled!,
+      data: cancelled,
     });
   })
 );

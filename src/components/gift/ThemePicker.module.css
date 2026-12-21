@@ -1,0 +1,73 @@
+.picker {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 0.5rem;
+}
+
+.swatch {
+  position: relative;
+  aspect-ratio: 3 / 2;
+  border: 2px solid transparent;
+  border-radius: 0.5rem;
+  cursor: pointer;
+  display: flex;
+  align-items: flex-end;
+  padding: 0.375rem;
+  overflow: hidden;
+  background: var(--color-surface, #ffffff);
+}
+
+.swatch:focus-visible {
+  outline: 2px solid var(--color-primary, #6366f1);
+  outline-offset: 2px;
+}
+
+.selected {
+  border-color: var(--color-primary, #6366f1);
+}
+
+.preview {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.previewInner {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 300%;
+  height: 300%;
+  transform: scale(0.3333);
+  transform-origin: top left;
+  pointer-events: none;
+}
+
+.label {
+  position: relative;
+  z-index: 1;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 60%);
+}
+
+:global([data-theme="dark"]) .swatch {
+  background: var(--color-surface-dark, #1f2937);
+}
+
+:global([data-theme="dark"]) .label {
+  text-shadow: 0 1px 2px rgb(0 0 0 / 80%);
+}
+
+@media (prefers-color-scheme: dark) {
+  :global([data-theme="auto"]) .swatch {
+    background: var(--color-surface-dark, #1f2937);
+  }
+}

@@ -1,18 +1,21 @@
 "use client";
 
-import { useState, useRef, useCallback } from "react";
+import { useState, useRef, useCallback, useEffect } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { createGiftSchema, type CreateGiftInput, type CreateGiftFormInput } from "@/types/schemas";
+import { createGiftSchema, type CreateGiftFormInput } from "@/types/schemas";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
+import { DateTimeInput } from "@/components/ui/DateTimeInput";
 import { OfflineBanner } from "@/components/ui/OfflineBanner";
+import { ConfirmationSafetyNotice } from "@/components/ui/ConfirmationSafetyNotice";
 import { useNetworkStatus } from "@/hooks/useNetworkStatus";
+import { useGiftDraft } from "@/hooks/useGiftDraft";
 import { TemplateSelector } from "./TemplateSelector";
 import { WizardProgress } from "./WizardProgress";
 import { GiftPreviewCard } from "./GiftPreviewCard";
+import { ThemePicker } from "./ThemePicker";
 import { BLANK_TEMPLATE, type GiftTemplate } from "@/lib/giftTemplates";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
 import styles from "./GiftWizard.module.css";
 
 // Step indices
@@ -21,6 +24,20 @@ const STEP_RECIPIENT = 1;
 const STEP_AMOUNT = 2;
 const STEP_UNLOCK = 3;
 const STEP_REVIEW = 4;
+
+/**
+ * Human-readable labels for form fields, used in the validation error summary.
+ */
+const FIELD_LABELS: Partial<Record<keyof CreateGiftFormInput, string>> = {
+  recipientName: "Recipient's Name",
+  recipientPhone: "Recipient's Phone",
+  recipientEmail: "Recipient's Email",
+  amountNgn: "Gift Amount",
+  message: "Personal Message",
+  unlockAt: "Unlock Date & Time",
+  paymentProvider: "Payment Method",
+  themeId: "Theme",
+};
 
 /**
  * Outcome of the last mutation attempt.
@@ -34,51 +51,96 @@ const STEP_REVIEW = 4;
  */
 type MutationOutcome = "idle" | "pending" | "unknown" | "error" | "success";
 
+/**
+ * Converts a datetime value to an ISO 8601 UTC string.
+ *
+ * `DateTimeInput` already produces UTC ISO strings, but drafts restored from
+ * localStorage (or values typed by other means) may be local-time strings.
+ * Parsing with `new Date()` interprets offset-less strings as local time, so
+ * the resulting `toISOString()` is always UTC.
+ */
+function toUtcIsoString(value: string | undefined | null): string {
+  if (!value) return "";
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return value;
+  return parsed.toISOString();
+}
+
+/**
+ * Formats a UTC ISO string as the user's local date/time, including a
+ * timezone indicator (e.g. "1 Jan 2025, 13:00 GMT+1").
+ */
+function formatLocalDateTime(utcIso: string): string {
+  const parsed = new Date(utcIso);
+  if (Number.isNaN(parsed.getTime())) return utcIso;
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+    timeZoneName: "short",
+  }).format(parsed);
+}
+
 export function GiftWizard() {
-  const { readDraft, saveDraft, clearDraft } = useGiftDraft();
-
-  // Initialise step from draft (if available) so the wizard resumes after refresh
-  const [step, setStep] = useState<number>(() => {
-    const draft = readDraft();
-    // Never restore directly to the review step — require the user to
-    // complete the flow again so no stale data is submitted.
-    if (draft && draft.step > STEP_OCCASION && draft.step < STEP_REVIEW) {
-      return draft.step;
-    }
-    return STEP_OCCASION;
-  });
-
-  const [template, setTemplate] = useState<GiftTemplate>(BLANK_TEMPLATE);
-  const [error, setError] = useState<string | null>(null);
-  const [mutationOutcome, setMutationOutcome] = useState<MutationOutcome>("idle");
-
-  const { isOnline } = useNetworkStatus();
-
-  const queryClient = useQueryClient();
-
-  const draft = readDraft();
-
+  const { draft, saveDraft, clearDraft } = useGiftDraft();
   const {
     register,
     handleSubmit,
     trigger,
     getValues,
     setValue,
+    watch,
+    reset,
     formState: { errors },
+    reset,
   } = useForm<CreateGiftFormInput>({
     resolver: zodResolver(createGiftSchema),
     defaultValues: {
-      paymentProvider: "paystack",
+      paymentProvider: draft?.paymentProvider ?? "paystack",
       recipientIsRegistered: false,
-      // Restore safe draft fields — phone is intentionally excluded
-      recipientName: draft?.recipientName ?? "",
-      recipientEmail: draft?.recipientEmail ?? "",
-      amountNgn: draft?.amountNgn,
-      message: draft?.message ?? "",
-      unlockAt: draft?.unlockAt ?? "",
+      recipientName: "",
+      recipientEmail: "",
+      amountNgn: undefined,
+      message: "",
+      unlockAt: "",
     },
     mode: "onTouched",
   });
+
+  // Track whether we've shown the restore draft banner
+  const [showRestoreBanner, setShowRestoreBanner] = useState(false);
+
+  // Initialise step from draft (if available) so the wizard resumes after refresh.
+  // Also re-sync step and form values whenever the draft changes — this covers
+  // both the initial localStorage load (mount) and cross-tab storage events.
+  const [step, setStep] = useState<number>(STEP_OCCASION);
+
+  useEffect(() => {
+    if (!draft) return;
+    // Show restore banner on mount if there's a draft with meaningful data
+    const hasMeaningfulData =
+      draft.recipientName ||
+      draft.recipientEmail ||
+      draft.amountNgn ||
+      draft.message ||
+      draft.unlockAt;
+    if (hasMeaningfulData) {
+      setShowRestoreBanner(true);
+    }
+    // Never restore directly to the review step — require the user to complete
+    // the flow again so no stale data is submitted.
+    if (draft.step > STEP_OCCASION && draft.step < STEP_REVIEW) {
+      setStep(draft.step);
+    }
+    reset({
+      paymentProvider: "paystack",
+      recipientIsRegistered: false,
+      recipientName: draft.recipientName ?? "",
+      recipientEmail: draft.recipientEmail ?? "",
+      amountNgn: draft.amountNgn,
+      message: draft.message ?? "",
+      unlockAt: draft.unlockAt ?? "",
+    });
+  }, [draft, reset]);
 
   /**
    * Idempotency key — generated once per wizard session.
@@ -88,6 +150,41 @@ export function GiftWizard() {
   const idempotencyKeyRef = useRef<string>(
     typeof crypto !== "undefined" ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`
   );
+
+  /** Saves current non-sensitive form values to localStorage with the given step index. */
+  function persistDraft(targetStep: number) {
+    const values = getValues();
+    saveDraft({
+      step: targetStep,
+      recipientName: values.recipientName,
+      recipientEmail: values.recipientEmail,
+      amountNgn: values.amountNgn,
+      message: values.message,
+      unlockAt: values.unlockAt,
+      paymentProvider: values.paymentProvider,
+    });
+  }
+
+  /** Accept the restored draft — keep the data and dismiss the banner. */
+  function acceptDraft() {
+    setShowRestoreBanner(false);
+  }
+
+  /** Discard the restored draft — clear localStorage and reset form. */
+  function discardDraft() {
+    clearDraft();
+    reset({
+      paymentProvider: "paystack",
+      recipientIsRegistered: false,
+      recipientName: "",
+      recipientEmail: "",
+      amountNgn: undefined,
+      message: "",
+      unlockAt: "",
+    });
+    setStep(STEP_OCCASION);
+    setShowRestoreBanner(false);
+  }
 
   function handleTemplateSelect(tpl: GiftTemplate) {
     setTemplate(tpl);
@@ -127,6 +224,13 @@ export function GiftWizard() {
       // Track whether we received any HTTP response before a potential error
       let responseReceived = false;
 
+      // DateTimeInput already emits an ISO 8601 UTC string (e.g. "2025-01-01T12:00:00.000Z").
+      // Normalise defensively so the backend always receives UTC, never a local-time string.
+      const payload: CreateGiftFormInput = {
+        ...data,
+        unlockAt: toUtcIsoString(data.unlockAt),
+      };
+
       try {
         const res = await fetch("/api/gifts", {
           method: "POST",
@@ -136,7 +240,7 @@ export function GiftWizard() {
             // preventing a second gift from being created on reconnect.
             "Idempotency-Key": idempotencyKeyRef.current,
           },
-          body: JSON.stringify(data),
+          body: JSON.stringify(payload),
         });
 
         responseReceived = true;
@@ -148,7 +252,13 @@ export function GiftWizard() {
         }
 
         setMutationOutcome("success");
-        window.location.href = json.data.paymentUrl;
+        clearDraft();
+        // Stripe uses the embedded Payment Element; Paystack uses hosted checkout.
+        if (json.data.clientSecret) {
+          setStripeCheckout({ clientSecret: json.data.clientSecret, giftId: json.data.gift.id });
+        } else {
+          window.location.href = json.data.paymentUrl;
+        }
       } catch (err) {
         if (!responseReceived) {
           // No HTTP response arrived — likely a connectivity drop mid-flight.
@@ -185,6 +295,26 @@ export function GiftWizard() {
 
   return (
     <div className={styles.wrapper}>
+      {/* Restore draft banner — shown on mount if a draft exists in localStorage */}
+      {showRestoreBanner && (
+        <div
+          className={styles.restoreBanner}
+          role="status"
+          aria-live="polite"
+          aria-label="Draft restoration options"
+        >
+          <p className={styles.restoreMessage}>
+            You have a saved draft from a previous session. Would you like to restore it?
+          </p>
+          <div className={styles.restoreActions}>
+            <Button variant="secondary" onClick={discardDraft}>
+              Discard
+            </Button>
+            <Button onClick={acceptDraft}>Restore</Button>
+          </div>
+        </div>
+      )}
+
       {step > STEP_OCCASION && <WizardProgress currentStep={step} />}
 
       {/* Offline / reconnect banner — scoped to the review step where the
@@ -220,6 +350,7 @@ export function GiftWizard() {
             error={errors.recipientEmail?.message}
             {...register("recipientEmail")}
           />
+          <ThemePicker value={watch("themeId")} onChange={(id) => setValue("themeId", id)} />
           <div className={styles.nav}>
             <Button variant="secondary" onClick={back}>
               Back
@@ -269,12 +400,19 @@ export function GiftWizard() {
       {step === STEP_UNLOCK && (
         <div className={styles.stepContent}>
           <h2 className={styles.stepTitle}>When should it unlock?</h2>
-          <Input
+          <DateTimeInput
             label="Unlock Date &amp; Time"
-            type="datetime-local"
+            value={getValues("unlockAt")}
+            onChange={(utcIso) => setValue("unlockAt", utcIso, { shouldValidate: true })}
+            hint="Choose a future date and time. The recipient won't see the gift until then."
             error={errors.unlockAt?.message}
-            {...register("unlockAt")}
+            required
           />
+          {getValues("unlockAt") && (
+            <p className={styles.localTimeHint} role="note">
+              Your local time: {formatLocalDateTime(getValues("unlockAt"))}
+            </p>
+          )}
           <div className={styles.nav}>
             <Button variant="secondary" onClick={back}>
               Back
@@ -286,7 +424,17 @@ export function GiftWizard() {
         </div>
       )}
 
-      {step === STEP_REVIEW && (
+      {step === STEP_REVIEW && stripeCheckout && (
+        <div className={styles.stepContent}>
+          <h2 className={styles.stepTitle}>Pay with card (USD)</h2>
+          <StripePaymentForm
+            clientSecret={stripeCheckout.clientSecret}
+            giftId={stripeCheckout.giftId}
+          />
+        </div>
+      )}
+
+      {step === STEP_REVIEW && !stripeCheckout && (
         <form onSubmit={handleSubmit(onSubmit as Parameters<typeof handleSubmit>[0])} noValidate>
           <h2 className={styles.stepTitle}>Review your gift</h2>
           <GiftPreviewCard
@@ -296,6 +444,44 @@ export function GiftWizard() {
               persistDraft(targetStep);
               setStep(targetStep);
             }}
+          />
+
+          <fieldset className={styles.providerGroup}>
+            <legend className={styles.stepTitle}>Payment method</legend>
+            <label className={styles.providerOption}>
+              <input
+                type="radio"
+                value="paystack"
+                {...register("paymentProvider", { onChange: () => persistDraft(STEP_UNLOCK) })}
+              />
+              <span>
+                <span className={styles.providerLabel}>Paystack — Nigeria (NGN)</span>
+                <span className={styles.providerMeta}>
+                  Card, bank transfer or USSD. Charged in NGN · 1.5% processing fee. Redirects to
+                  Paystack checkout.
+                </span>
+              </span>
+            </label>
+            <label className={styles.providerOption}>
+              <input
+                type="radio"
+                value="stripe"
+                {...register("paymentProvider", { onChange: () => persistDraft(STEP_UNLOCK) })}
+              />
+              <span>
+                <span className={styles.providerLabel}>Stripe — International (USD)</span>
+                <span className={styles.providerMeta}>
+                  Card, Apple Pay or Google Pay. Charged in USD at the locked exchange rate · 2.9% +
+                  $0.30 fee. Pay securely on this page.
+                </span>
+              </span>
+            </label>
+          </fieldset>
+
+          {/* Safety notice — reminds users that payment is irreversible on-chain */}
+          <ConfirmationSafetyNotice
+            type="payment"
+            isTestnet={(process.env.NEXT_PUBLIC_STELLAR_NETWORK ?? "testnet") !== "mainnet"}
           />
 
           {/* Distinguish "unknown outcome" (connectivity drop mid-flight) from

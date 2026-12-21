@@ -26,13 +26,22 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_CONFIG: .gitleaks.toml
 
+  migration-lint:
+    name: Migration Safety Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Lint migrations for dangerous operations
+        run: bash scripts/lint-migrations.sh migrations
+
   lint-and-type-check:
     name: Lint & Type Check
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 20
           cache: npm
@@ -57,7 +66,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 20
           cache: npm
@@ -102,7 +111,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 20
           cache: npm
@@ -113,9 +122,12 @@ jobs:
         run: npm run build
 
   e2e:
-    name: Playwright E2E
+    name: Playwright E2E (Chromium + Firefox + WebKit + Mobile)
     runs-on: ubuntu-latest
     needs: [build]
+    # Issue #125: mobile viewport coverage
+    # Issue #126: cross-browser (Chromium, Firefox, WebKit) coverage
+    # All tests use Playwright route-mocks so no real money moves.
     env:
       NEXT_PUBLIC_APP_URL: http://localhost:3000
       NEXT_PUBLIC_APP_NAME: Lumigift
@@ -137,7 +149,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 20
           cache: npm
@@ -145,7 +157,11 @@ jobs:
       - run: npm ci --legacy-peer-deps
 
       - name: Install Playwright browsers
-        run: npx playwright install --with-deps chromium
+        # Install all browsers used in playwright.config.ts projects:
+        #   chromium  — desktop Chrome + Pixel 5 (mobile-chrome project)
+        #   firefox   — desktop Firefox           (Issue #126)
+        #   webkit    — desktop Safari + iPhone 12 (Issue #126, #125)
+        run: npx playwright install --with-deps chromium firefox webkit
 
       - name: Build Next.js
         run: npm run build
@@ -153,28 +169,37 @@ jobs:
       # playwright.config.ts starts `npm run start` automatically in CI.
       # No manual server step needed — Playwright waits for the server to be
       # ready before running any test.
-      - name: Run E2E tests
+      - name: Run E2E tests (all browsers + mobile viewports)
         run: npm run e2e
         env:
           CI: true
+        # Browser-failure triage:
+        #   - Chromium failures → label `browser:chromium`
+        #   - Firefox failures  → label `browser:firefox`  (see playwright.config.ts notes)
+        #   - WebKit failures   → label `browser:webkit`   (see playwright.config.ts notes)
+        #   - Mobile failures   → label `viewport:mobile-chrome` / `viewport:mobile-safari`
+        #   Consult playwright-report/ → filter by project name for targeted debugging.
 
       # Upload all failure artifacts: HTML report, screenshots, and videos.
-      # These are retained for 7 days so engineers can inspect flaky failures.
+      # Retained for 14 days so cross-browser failures can be triaged across runs.
+      # Issue #125: mobile artifact upload
+      # Issue #126: cross-browser artifact upload
       - name: Upload Playwright HTML report
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: playwright-report
           path: playwright-report/
-          retention-days: 7
+          retention-days: 14
 
-      - name: Upload failure screenshots
+      - name: Upload failure screenshots and traces
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: playwright-screenshots
-          path: test-results/**/*.png
-          retention-days: 7
+          name: playwright-test-results
+          # Captures screenshots, trace zips, and error-context.md per test
+          path: test-results/
+          retention-days: 14
 
       - name: Upload failure videos
         if: failure()
@@ -182,7 +207,7 @@ jobs:
         with:
           name: playwright-videos
           path: test-results/**/*.webm
-          retention-days: 7
+          retention-days: 14
 
   integration-tests:
     name: Integration Tests (test DB)
@@ -207,7 +232,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 20
           cache: npm
@@ -260,7 +285,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 20
           cache: npm
@@ -295,7 +320,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 20
           cache: npm
@@ -305,7 +330,7 @@ jobs:
       - name: npm license check
         run: npm run license:check
 
-      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # v1 (stable)
+      - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # v1 (stable)
         with:
           targets: wasm32-unknown-unknown
 
@@ -319,13 +344,37 @@ jobs:
           cargo install --locked cargo-license
           cargo license --deny-licenses GPL-2.0 GPL-3.0 AGPL-3.0 LGPL-2.0 LGPL-2.1 LGPL-3.0
 
+  contract-audit:
+    name: Soroban Dependency Audit (cargo-audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # v1 (stable)
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          workspaces: contracts
+
+      - name: Verify Cargo.lock immutability
+        working-directory: contracts
+        run: cargo check --locked
+
+      - name: Audit Rust & Soroban dependencies
+        working-directory: contracts
+        run: |
+          cargo install --locked cargo-audit
+          cargo audit --locked --deny warnings
+
   contract-test:
     name: Soroban Contract Tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
-      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # v1 (stable)
+      - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # v1 (stable)
         with:
           targets: wasm32-unknown-unknown
 
@@ -335,13 +384,7 @@ jobs:
 
       - name: Run contract tests
         working-directory: contracts
-        run: cargo test
-
-      - name: cargo audit
-        working-directory: contracts
-        run: |
-          cargo install --locked cargo-audit
-          cargo audit
+        run: cargo test --locked
 
   contract-fuzz:
     name: Soroban Contract Fuzz (proptest)
@@ -349,7 +392,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
-      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # v1 (stable)
+      - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # v1 (stable)
         with:
           targets: wasm32-unknown-unknown
 
@@ -359,18 +402,18 @@ jobs:
 
       - name: Run proptest fuzz tests
         working-directory: contracts
-        run: cargo test --test-threads=4 fuzz_
+        run: cargo test --locked --test-threads=4 fuzz_
 
   contract-build:
     name: Build WASM Artifact
     runs-on: ubuntu-latest
-    needs: [contract-test, contract-coverage, contract-fuzz]
+    needs: [contract-test, contract-audit, contract-fuzz]
     outputs:
       contract-id: ${{ steps.deploy.outputs.contract-id }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
-      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # v1 (stable)
+      - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # v1 (stable)
         with:
           targets: wasm32-unknown-unknown
 
@@ -378,7 +421,7 @@ jobs:
         with:
           workspaces: contracts
 
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 20
           cache: npm
@@ -415,7 +458,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
-      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # v1 (stable)
+      - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # v1 (stable)
         with:
           targets: wasm32-unknown-unknown
 
@@ -423,7 +466,7 @@ jobs:
         with:
           workspaces: contracts
 
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 20
           cache: npm
@@ -470,6 +513,9 @@ jobs:
   contract-budget:
     name: Contract Resource Budget
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - uses: actions/checkout@v6.0.2
 
@@ -483,3 +529,20 @@ jobs:
 
       - name: Run resource budget regression benchmarks
         run: cargo bench --manifest-path contracts/escrow/Cargo.toml --bench escrow_bench -- --noplot
+
+      # Fails the job if any entry point regresses >10% vs the BENCHMARKS.md baseline
+      - name: Post benchmark results to PR
+        if: always() && github.event_name == 'pull_request' && hashFiles('contracts/target/escrow-bench-report.md') != ''
+        continue-on-error: true # fork PRs get a read-only token
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const body = require("fs").readFileSync("contracts/target/escrow-bench-report.md", "utf8");
+            const marker = "<!-- escrow-bench-report -->";
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number });
+            const existing = comments.find((c) => c.body?.includes(marker));
+            const payload = { owner, repo, body: `${marker}\n${body}` };
+            if (existing) await github.rest.issues.updateComment({ ...payload, comment_id: existing.id });
+            else await github.rest.issues.createComment({ ...payload, issue_number });
