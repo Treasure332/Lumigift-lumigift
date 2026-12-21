@@ -35,8 +35,20 @@ Thumbs.db
 # Testing
 coverage/
 
+# Playwright artifacts (snapshots / trace / error contexts)
+test-results/
+playwright-report/
+blob-report/
+.playwright/
+
 # Rust / Cargo (contracts)
 contracts/target/
+
+# Runtime-generated deployment artifacts (written by scripts/deploy-contract.ts)
+.contract-ids.json
+
+# Husky internals
+.husky/_/
 
 # Misc
 *.tsbuildinfo
