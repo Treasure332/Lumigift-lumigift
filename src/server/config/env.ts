@@ -267,6 +267,9 @@ const envSchema = z.object({
   GIFT_MAX_AMOUNT_NGN: z.coerce.number().int().positive().default(500000),
   GIFT_DAILY_LIMIT_NGN: z.coerce.number().int().positive().default(1000000),
 
+  // Per-recipient cap for business/bulk gifts (documented in .env.example)
+  BUSINESS_MAX_GIFT_AMOUNT_NGN: z.coerce.number().int().positive().default(10000000),
+
   // Days an expired gift remains claimable before the escrow refund is processed
   GIFT_EXPIRY_GRACE_PERIOD_DAYS: z.coerce.number().int().nonnegative().default(7),
 

@@ -56,6 +56,9 @@ export const serverConfig = {
     maxAmountNgn: env.GIFT_MAX_AMOUNT_NGN,
     dailyLimitNgn: env.GIFT_DAILY_LIMIT_NGN,
   },
+  businessGiftLimits: {
+    maxAmountNgn: env.BUSINESS_MAX_GIFT_AMOUNT_NGN,
+  },
   giftExpiry: {
     gracePeriodDays: env.GIFT_EXPIRY_GRACE_PERIOD_DAYS,
   },
