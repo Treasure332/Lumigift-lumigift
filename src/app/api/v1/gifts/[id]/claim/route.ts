@@ -60,21 +60,13 @@ export const POST = withErrorHandler(
     }
     // ─────────────────────────────────────────────────────────────────────────
 
-    // Check if there's an invitation for this gift and recipient
+    // ── Invitation association (issue #723) ────────────────────────────────────
+    // If the claimant's phone matches an outstanding invitation for this gift,
+    // accept it (association with the existing account) and consume it together
+    // with this successful claim.
     if (phone) {
       const invitation = await getInvitationByPhoneAndGift(phone, giftId);
       if (invitation) {
-        // Invitation exists for this gift and recipient
-        if (invitation.status !== "accepted") {
-          return NextResponse.json<ApiResponse<never>>(
-            {
-              success: false,
-              error: "You must complete registration via the invitation to claim this gift",
-            },
-            { status: 403 }
-          );
-        }
-        // Mark invitation as claimed
         await claimInvitation(invitation.id);
       }
     }

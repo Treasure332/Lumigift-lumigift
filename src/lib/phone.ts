@@ -47,3 +47,18 @@ export function normalizePhone(raw: string): string | null {
 
   return e164;
 }
+
+/**
+ * Masks an E.164 phone number for display on the invitation claim page.
+ * Only the last four digits are revealed; the rest is replaced with bullets so
+ * the page can show "we sent a code to +234•••••1234" without exposing the
+ * full number to anyone holding the claim link.
+ *
+ * @param phone - E.164-formatted phone number.
+ * @returns The masked display string (e.g. `+234•••••1234`), or an empty string
+ *   if the input is empty.
+ */
+export function maskPhone(phone: string): string {
+  if (phone.length < 5) return "•".repeat(Math.max(phone.length, 0));
+  return `${"•".repeat(phone.length - 4)}${phone.slice(-4)}`;
+}
