@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useId } from "react";
+import { useState, useId, useRef, useCallback, useEffect } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { signIn } from "next-auth/react";
 import { Input } from "@/components/ui/Input";
@@ -9,6 +9,12 @@ import { useCsrf } from "@/hooks/useCsrf";
 import styles from "./page.module.css";
 
 type Step = "phone" | "otp";
+
+/** Resend cooldown, aligned with the OTP route's per-phone rate limit window. */
+const RESEND_COOLDOWN_SECONDS = 60;
+
+/** Failed OTP submissions allowed before the form locks the user out. */
+const MAX_ATTEMPTS = 5;
 
 /**
  * Validates that a callbackUrl is safe (same origin, relative path only).
@@ -126,6 +132,7 @@ export default function LoginPage() {
       // Redirect to the validated callbackUrl (or /dashboard as fallback)
       router.push(callbackUrl);
     } catch (err) {
+      setAttemptCount((count) => count + 1);
       setError(err instanceof Error ? err.message : "Verification failed");
     } finally {
       setLoading(false);

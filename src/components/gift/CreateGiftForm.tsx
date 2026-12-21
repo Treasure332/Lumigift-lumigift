@@ -7,15 +7,11 @@ import type { CreateGiftInput } from "@/types/schemas";
 import { Input } from "@/components/ui/Input";
 import { Textarea } from "@/components/ui/Textarea";
 import { Button } from "@/components/ui/Button";
-import {
-  ApiErrorBanner,
-  classifyApiError,
-  type ApiErrorState,
-} from "@/components/ui/ApiErrorBanner";
 import { GiftPreview } from "./GiftPreview";
 import { useState, useRef } from "react";
 import { useCsrf } from "@/hooks/useCsrf";
 import { formatNGN } from "@/lib/currency";
+import { isAmbiguousDstTransition } from "@/lib/dateFormat";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import styles from "./CreateGiftForm.module.css";
 
@@ -23,6 +19,7 @@ type Step = "form" | "preview";
 
 export function CreateGiftForm() {
   const [step, setStep] = useState<Step>("form");
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [usdcEquivalent, setUsdcEquivalent] = useState("…");
   const [showUnregisteredWarning, setShowUnregisteredWarning] = useState(false);
@@ -138,11 +135,6 @@ export function CreateGiftForm() {
     createGiftMutation.mutate(data);
   };
 
-  const handleRetry = () => {
-    setApiError(null);
-    onConfirm();
-  };
-
   if (step === "preview") {
     return (
       <GiftPreview
@@ -226,7 +218,8 @@ export function CreateGiftForm() {
             <h3>Unregistered Recipient</h3>
             <p>
               The recipient&apos;s phone number is not registered with Lumigift. They will receive
-              an SMS invitation to claim the gift, but must register first.
+              an SMS invitation link and can claim the gift by verifying their phone — no account
+              needed beforehand.
             </p>
             <p>Are you sure you want to proceed?</p>
             <div className={styles.modalActions}>
@@ -237,7 +230,7 @@ export function CreateGiftForm() {
             </div>
           </div>
         </div>
-      </Dialog>
+      )}
     </>
   );
 }

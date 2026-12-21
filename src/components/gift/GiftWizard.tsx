@@ -8,6 +8,8 @@ import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
 import { OfflineBanner } from "@/components/ui/OfflineBanner";
 import { useNetworkStatus } from "@/hooks/useNetworkStatus";
+import { useGiftDraft } from "@/hooks/useGiftDraft";
+import { useCsrf } from "@/hooks/useCsrf";
 import { TemplateSelector } from "./TemplateSelector";
 import { WizardProgress } from "./WizardProgress";
 import { GiftPreviewCard } from "./GiftPreviewCard";
@@ -36,6 +38,10 @@ type MutationOutcome = "idle" | "pending" | "unknown" | "error" | "success";
 
 export function GiftWizard() {
   const { readDraft, saveDraft, clearDraft } = useGiftDraft();
+  const { csrfFetch } = useCsrf();
+
+  const [navigating, setNavigating] = useState(false);
+  const [loading, setLoading] = useState(false);
 
   // Initialise step from draft (if available) so the wizard resumes after refresh
   const [step, setStep] = useState<number>(() => {
@@ -89,6 +95,26 @@ export function GiftWizard() {
     typeof crypto !== "undefined" ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`
   );
 
+  /**
+   * Persists the safe (non-phone) draft fields together with the given step so
+   * a refresh mid-wizard resumes where the user left off.
+   */
+  const persistDraft = useCallback(
+    (stepToPersist: number) => {
+      const values = getValues();
+      saveDraft({
+        step: stepToPersist,
+        recipientName: values.recipientName,
+        recipientEmail: values.recipientEmail,
+        amountNgn: typeof values.amountNgn === "number" ? values.amountNgn : undefined,
+        message: values.message,
+        unlockAt: values.unlockAt,
+        templateId: template.id,
+      });
+    },
+    [getValues, saveDraft, template.id]
+  );
+
   function handleTemplateSelect(tpl: GiftTemplate) {
     setTemplate(tpl);
     if (tpl.suggestedMessage) {
@@ -128,7 +154,7 @@ export function GiftWizard() {
       let responseReceived = false;
 
       try {
-        const res = await fetch("/api/gifts", {
+        const res = await csrfFetch("/api/v1/gifts", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -148,6 +174,7 @@ export function GiftWizard() {
         }
 
         setMutationOutcome("success");
+        clearDraft();
         window.location.href = json.data.paymentUrl;
       } catch (err) {
         if (!responseReceived) {
@@ -168,7 +195,7 @@ export function GiftWizard() {
         setLoading(false);
       }
     },
-    [isOnline]
+    [isOnline, clearDraft, csrfFetch]
   );
 
   const onSubmit = async (data: CreateGiftFormInput) => {

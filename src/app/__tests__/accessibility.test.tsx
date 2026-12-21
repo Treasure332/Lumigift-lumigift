@@ -72,6 +72,9 @@ jest.mock("@tanstack/react-query", () => ({
     mutate: jest.fn(),
     isPending: false,
   }),
+  useQueryClient: () => ({
+    invalidateQueries: jest.fn(),
+  }),
 }));
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
