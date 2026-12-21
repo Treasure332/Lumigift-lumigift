@@ -402,3 +402,135 @@ async function purgeOneAccount(userId: string, phone: string): Promise<void> {
     metadata: { redactedGifts, status: "purged" },
   });
 }
+
+// ─── Scheduled retention purge (Issue #693) ──────────────────────────────────
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const REDACTED = "[redacted]";
+
+/**
+ * Retention windows from docs/privacy-data-retention.md §9. Changing a value
+ * here requires the same change in that document.
+ */
+export const RETENTION_WINDOWS_DAYS = {
+  expiredGiftRecipientPii: 2 * 365,
+  cancelledGiftRecipientPii: 183,
+  cspViolationReports: 90,
+  deviceTracking: 365,
+} as const;
+
+interface RetentionStep {
+  name: string;
+  /** Counts the rows the purge would touch (used by dry-run). */
+  countSql: string;
+  /** Anonymises or deletes the same rows. */
+  purgeSql: string;
+  params: unknown[];
+}
+
+/**
+ * Gift recipient-PII steps for one gift status. Invitations come first: their
+ * WHERE clause keys off the gift rows, and the gift UPDATE stops matching once
+ * `recipient_name` is overwritten.
+ */
+function giftPiiSteps(label: string, status: GiftStatus, cutoff: Date): RetentionStep[] {
+  const giftWhere = `status = '${status}' AND updated_at < $1 AND recipient_name <> '${REDACTED}'`;
+  const inviteWhere = `recipient_phone <> '${REDACTED}' AND gift_id IN (SELECT id::text FROM gifts WHERE ${giftWhere})`;
+  return [
+    {
+      name: `${label}.invitations`,
+      countSql: `SELECT COUNT(*)::int AS n FROM gift_invitations WHERE ${inviteWhere}`,
+      purgeSql: `UPDATE gift_invitations SET recipient_phone = '${REDACTED}', updated_at = NOW() WHERE ${inviteWhere}`,
+      params: [cutoff],
+    },
+    {
+      name: label,
+      countSql: `SELECT COUNT(*)::int AS n FROM gifts WHERE ${giftWhere}`,
+      purgeSql: `UPDATE gifts
+         SET recipient_name = '${REDACTED}', recipient_email = NULL, message = NULL,
+             media_url = NULL, updated_at = NOW()
+         WHERE ${giftWhere}`,
+      params: [cutoff],
+    },
+  ];
+}
+
+function buildRetentionSteps(now: Date): RetentionStep[] {
+  const cutoffFor = (days: number) => new Date(now.getTime() - days * DAY_MS);
+  return [
+    ...giftPiiSteps(
+      "expiredGiftRecipientPii",
+      "expired",
+      cutoffFor(RETENTION_WINDOWS_DAYS.expiredGiftRecipientPii)
+    ),
+    ...giftPiiSteps(
+      "cancelledGiftRecipientPii",
+      "cancelled",
+      cutoffFor(RETENTION_WINDOWS_DAYS.cancelledGiftRecipientPii)
+    ),
+    {
+      name: "cspViolationReports",
+      countSql: "SELECT COUNT(*)::int AS n FROM csp_violation_reports WHERE reported_at < $1",
+      purgeSql: "DELETE FROM csp_violation_reports WHERE reported_at < $1",
+      params: [cutoffFor(RETENTION_WINDOWS_DAYS.cspViolationReports)],
+    },
+    {
+      name: "deviceTracking",
+      countSql: "SELECT COUNT(*)::int AS n FROM known_devices WHERE last_seen_at < $1",
+      purgeSql: "DELETE FROM known_devices WHERE last_seen_at < $1",
+      params: [cutoffFor(RETENTION_WINDOWS_DAYS.deviceTracking)],
+    },
+  ];
+}
+
+export interface RetentionPurgeResult {
+  dryRun: boolean;
+  /** Rows purged (or, in dry-run, rows that would be purged) per step. */
+  affected: Record<string, number>;
+}
+
+/**
+ * Cron entry point (weekly). Anonymises recipient PII on expired and cancelled
+ * gifts and deletes CSP reports and device fingerprints past their retention
+ * window. Gift rows are never deleted (see migrations/0008_soft_delete_gifts.sql);
+ * only PII columns are overwritten so financial records stay linked.
+ *
+ * With `dryRun` the same predicates are counted and nothing is changed or
+ * audited.
+ */
+export async function purgeExpiredRetentionData(
+  options: { dryRun?: boolean; now?: Date } = {}
+): Promise<RetentionPurgeResult> {
+  const dryRun = options.dryRun ?? false;
+  const steps = buildRetentionSteps(options.now ?? new Date());
+  const affected: Record<string, number> = {};
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    for (const step of steps) {
+      if (dryRun) {
+        const { rows } = await client.query<{ n: number }>(step.countSql, step.params);
+        affected[step.name] = rows[0].n;
+      } else {
+        const { rowCount } = await client.query(step.purgeSql, step.params);
+        affected[step.name] = rowCount ?? 0;
+      }
+    }
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  if (!dryRun) {
+    await createAuditLog({
+      eventType: "data_retention_purged",
+      metadata: { affected },
+    });
+  }
+
+  return { dryRun, affected };
+}
