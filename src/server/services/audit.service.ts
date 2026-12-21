@@ -103,43 +103,36 @@ export interface AuditLogResult {
  * @param query - Filter criteria for audit logs
  * @returns Array of matching audit log entries
  */
+/**
+ * Shared audit log filter. Params $1..$5 are user, gift, event type, start and
+ * end (see {@link auditFilterParams}); a null param disables its predicate, so
+ * the SQL text is constant and every value is bound, never spliced in.
+ */
+const AUDIT_FILTER_CLAUSE = `
+  ($1::text IS NULL OR user_id = $1::text)
+  AND ($2::text IS NULL OR gift_id = $2::text)
+  AND ($3::text IS NULL OR event_type = $3::text)
+  AND ($4::timestamptz IS NULL OR timestamp >= $4::timestamptz)
+  AND ($5::timestamptz IS NULL OR timestamp <= $5::timestamptz)`;
+
+function auditFilterParams(query: AuditLogQuery): unknown[] {
+  return [
+    query.userId || null,
+    query.giftId || null,
+    query.eventType || null,
+    query.startDate ?? null,
+    query.endDate ?? null,
+  ];
+}
+
 export async function queryAuditLogs(
   query: AuditLogQuery
 ): Promise<{ logs: AuditLogResult[]; total: number }> {
-  const conditions: string[] = [];
-  const params: unknown[] = [];
-  let paramIndex = 1;
-
-  if (query.userId) {
-    conditions.push(`user_id = $${paramIndex++}`);
-    params.push(query.userId);
-  }
-
-  if (query.giftId) {
-    conditions.push(`gift_id = $${paramIndex++}`);
-    params.push(query.giftId);
-  }
-
-  if (query.eventType) {
-    conditions.push(`event_type = $${paramIndex++}`);
-    params.push(query.eventType);
-  }
-
-  if (query.startDate) {
-    conditions.push(`timestamp >= $${paramIndex++}`);
-    params.push(query.startDate);
-  }
-
-  if (query.endDate) {
-    conditions.push(`timestamp <= $${paramIndex++}`);
-    params.push(query.endDate);
-  }
-
-  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+  const filterParams = auditFilterParams(query);
 
   const countResult = await pool.query<{ count: string }>(
-    `SELECT COUNT(*) as count FROM audit_logs ${whereClause}`,
-    params
+    `SELECT COUNT(*) as count FROM audit_logs WHERE ${AUDIT_FILTER_CLAUSE}`,
+    filterParams
   );
 
   const total = parseInt(countResult.rows[0].count, 10);
@@ -171,10 +164,10 @@ export async function queryAuditLogs(
       user_agent,
       metadata
     FROM audit_logs
-    ${whereClause}
+    WHERE ${AUDIT_FILTER_CLAUSE}
     ORDER BY timestamp DESC
-    LIMIT $${paramIndex++} OFFSET $${paramIndex++}`,
-    [...params, limit, offset]
+    LIMIT $6 OFFSET $7`,
+    [...filterParams, limit, offset]
   );
 
   const logs = result.rows.map((row) => ({
@@ -197,48 +190,6 @@ export async function queryAuditLogs(
 export const AUDIT_LOG_STREAM_BATCH_SIZE = 500;
 
 /**
- * Builds the shared WHERE clause and params for audit log filters.
- * Used by both the paginated query and the streaming export query.
- */
-function buildAuditLogFilters(query: AuditLogQuery): {
-  whereClause: string;
-  params: unknown[];
-} {
-  const conditions: string[] = [];
-  const params: unknown[] = [];
-  let paramIndex = 1;
-
-  if (query.userId) {
-    conditions.push(`user_id = $${paramIndex++}`);
-    params.push(query.userId);
-  }
-
-  if (query.giftId) {
-    conditions.push(`gift_id = $${paramIndex++}`);
-    params.push(query.giftId);
-  }
-
-  if (query.eventType) {
-    conditions.push(`event_type = $${paramIndex++}`);
-    params.push(query.eventType);
-  }
-
-  if (query.startDate) {
-    conditions.push(`timestamp >= $${paramIndex++}`);
-    params.push(query.startDate);
-  }
-
-  if (query.endDate) {
-    conditions.push(`timestamp <= $${paramIndex++}`);
-    params.push(query.endDate);
-  }
-
-  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
-
-  return { whereClause, params };
-}
-
-/**
  * Streams audit logs matching the given filters in batches.
  * Pages through the table using LIMIT/OFFSET so arbitrarily large result
  * sets can be exported without loading everything into memory.
@@ -251,7 +202,7 @@ export async function* queryAuditLogsStream(
   query: AuditLogQuery,
   batchSize: number = AUDIT_LOG_STREAM_BATCH_SIZE
 ): AsyncGenerator<AuditLogResult[], void, unknown> {
-  const { whereClause, params } = buildAuditLogFilters(query);
+  const filterParams = auditFilterParams(query);
   const size = Math.max(1, batchSize);
   let offset = Math.max(0, query.offset ?? 0);
 
@@ -280,10 +231,10 @@ export async function* queryAuditLogsStream(
         user_agent,
         metadata
       FROM audit_logs
-      ${whereClause}
+      WHERE ${AUDIT_FILTER_CLAUSE}
       ORDER BY timestamp DESC, id DESC
-      LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
-      [...params, size, offset]
+      LIMIT $6 OFFSET $7`,
+      [...filterParams, size, offset]
     );
 
     if (result.rows.length === 0) {

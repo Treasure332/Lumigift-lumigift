@@ -1,4 +1,5 @@
 import { createRequire } from "module";
+import lumigiftSql from "./eslint-rules/lumigift-sql.mjs";
 
 // eslint-config-next v16 ships a native flat config; load it via createRequire
 // to avoid FlatCompat's circular-JSON issue with the plugin registry.
@@ -45,6 +46,8 @@ const config = [
     },
   },
   {
+    // Issue #688: SQL injection gate (see docs/audit/sql-injection-audit.md).
+    plugins: { lumigift: lumigiftSql },
     rules: {
       "no-console": ["warn", { allow: ["warn", "error"] }],
       "no-unused-vars": ["error", { argsIgnorePattern: "^_" }],
@@ -55,13 +58,8 @@ const config = [
           message:
             "Use parameterized queries (pool.query(sql, [params])) instead of tagged template SQL literals to prevent SQL injection.",
         },
-        {
-          selector:
-            "CallExpression[callee.property.name='query'] > TemplateLiteral:first-child",
-          message:
-            "Avoid template literals as the first argument to pool.query(). Use a plain string with $1/$2 placeholders and a params array to prevent SQL injection.",
-        },
       ],
+      "lumigift/no-interpolated-sql": "error",
     },
   },
 ];
