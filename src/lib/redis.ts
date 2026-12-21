@@ -40,6 +40,7 @@ function createRedisClient(): RedisClient {
   return createClient({ url });
 }
 
+/** Thrown when a Redis operation fails; callers receive this stable error instead of the raw client error. */
 export class RedisUnavailableError extends Error {
   readonly operation: string;
 
@@ -94,6 +95,7 @@ function monitorCommands<T extends object>(redisClient: T): T {
   });
 }
 
+/** Returns a copy of the in-process Redis failure counters. */
 export function getRedisMetrics(): RedisMetrics {
   return {
     ...redisMetrics,

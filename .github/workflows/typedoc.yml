@@ -34,7 +34,7 @@ jobs:
         run: npm ci --legacy-peer-deps
 
       - name: Generate TypeDoc
-        run: npx typedoc
+        run: npm run typedoc
 
       - name: Upload Pages artifact
         if: github.ref == 'refs/heads/main'

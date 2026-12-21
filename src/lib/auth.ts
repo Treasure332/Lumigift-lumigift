@@ -72,6 +72,7 @@ const secureCookieOptions = {
   path: "/",
 };
 
+/** NextAuth configuration: JWT sessions with rotating refresh tokens and strict, HTTP-only cookies. */
 export const authOptions: NextAuthOptions = {
   session: { strategy: "jwt" },
   jwt: jwtRotationOptions,

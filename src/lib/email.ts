@@ -49,6 +49,7 @@ function baseTemplate(title: string, body: string): string {
 </html>`;
 }
 
+/** Notifies a recipient that a time-locked gift was sent to them. Shows the unlock date; amount and message stay hidden until unlock. */
 export async function sendGiftReceivedEmail(to: string, data: GiftEmailData): Promise<void> {
   const body = `
     <p>Hi ${data.recipientName},</p>
@@ -67,6 +68,7 @@ export async function sendGiftReceivedEmail(to: string, data: GiftEmailData): Pr
   });
 }
 
+/** Sent when a gift's unlock time has passed, prompting the recipient to claim it. */
 export async function sendUnlockReminderEmail(to: string, data: GiftEmailData): Promise<void> {
   const body = `
     <p>Hi ${data.recipientName},</p>
@@ -125,6 +127,7 @@ export async function sendDataExportReadyEmail(to: string, downloadUrl: string):
   });
 }
 
+/** Sent to the recipient once a gift has been claimed and funds sent to their wallet. */
 export async function sendClaimConfirmationEmail(to: string, data: GiftEmailData): Promise<void> {
   const body = `
     <p>Hi ${data.recipientName},</p>
@@ -146,6 +149,7 @@ export interface ReferralCreditEmailData {
   referredName?: string;
 }
 
+/** Sent to a referrer when a referred user funds their first gift and the reward is credited. */
 export async function sendReferralCreditEmail(to: string, data: ReferralCreditEmailData): Promise<void> {
   const body = `
     <p>Hi ${data.referrerName},</p>

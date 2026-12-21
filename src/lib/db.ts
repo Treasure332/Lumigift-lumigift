@@ -147,6 +147,7 @@ async function swapPool(
  */
 let refreshInFlight: Promise<void> | undefined;
 
+/** Fetches fresh database credentials and swaps the primary and read-replica pools. Concurrent calls share one in-flight refresh. */
 export function refreshCredentials(): Promise<void> {
   if (refreshInFlight) return refreshInFlight;
   refreshInFlight = (async () => {
@@ -234,6 +235,7 @@ export interface PoolMetrics {
   connectionTimeoutMs: number;
 }
 
+/** Returns a snapshot of the active primary pool's connection counts and configured limits. */
 export function getPoolMetrics(): PoolMetrics {
   return {
     total: activePool.totalCount,
