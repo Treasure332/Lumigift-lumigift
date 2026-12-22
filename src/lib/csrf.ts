@@ -83,11 +83,10 @@ export function verifyCsrfToken(token: string): boolean {
  * must be delivered separately via the response body.
  */
 export function setCsrfCookie(res: NextResponse, token: string): void {
-  const isProd = process.env.NODE_ENV === "production";
   res.cookies.set(COOKIE_NAME, token, {
     httpOnly: true,
     sameSite: "strict",
-    secure: isProd,
+    secure: true,
     path: "/",
     maxAge: TOKEN_TTL_MS / 1000, // seconds
   });
