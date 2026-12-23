@@ -283,7 +283,7 @@ export function GiftWizard() {
         setLoading(false);
       }
     },
-    [isOnline]
+    [isOnline, theme]
   );
 
   const onSubmit = async (data: CreateGiftFormInput) => {
@@ -391,6 +391,7 @@ export function GiftWizard() {
             />
             {errors.message && <span className="input-error-msg">{errors.message.message}</span>}
           </div>
+          <ThemePicker selectedId={theme.id} onChange={setTheme} />
 
           {/* Public visibility opt-in — explicit and off by default (issue #702) */}
           <div className={styles.publicToggle}>
@@ -464,6 +465,7 @@ export function GiftWizard() {
           <GiftPreviewCard
             data={getValues()}
             template={template}
+            theme={theme}
             onEdit={(targetStep) => {
               persistDraft(targetStep);
               setStep(targetStep);

@@ -37,6 +37,8 @@ export function GiftCard({ gift, perspective, recipientStellarKey }: GiftCardPro
   const name = perspective === "sender" ? `To: ${gift.recipientName}` : "A gift for you";
   const occasionLabel = getGiftTemplate(gift.occasion)?.occasion;
 
+  const theme = resolveTheme(gift.themeId);
+
   const amountLabel =
     isLocked && perspective === "recipient" ? "amount hidden" : formatNGN(gift.amountNgn);
 
@@ -64,6 +66,11 @@ export function GiftCard({ gift, perspective, recipientStellarKey }: GiftCardPro
       aria-label={cardLabel}
       onClick={handleActivate}
       onKeyDown={handleKeyDown}
+      style={{
+        background: theme.background,
+        color: theme.textColor,
+        borderColor: theme.accentColor,
+      }}
     >
       <div className={styles.header}>
         <span className={styles.name}>{name}</span>
