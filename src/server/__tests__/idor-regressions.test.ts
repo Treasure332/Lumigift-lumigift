@@ -35,6 +35,7 @@ jest.mock("@/server/services/cancellation.service", () => ({
 }));
 jest.mock("@/server/services/privacy.service", () => ({
   exportUserData: jest.fn(),
+  requestUserDataExport: jest.fn(),
   deleteUserData: jest.fn(),
 }));
 jest.mock("@/server/services/moderation.service", () => ({ reportMessage: jest.fn() }));
@@ -61,7 +62,7 @@ import { getServerSession } from "next-auth";
 import { getGiftById } from "@/server/services/gift.service";
 import { claimGift } from "@/server/services/claim.service";
 import { cancelGiftForSender } from "@/server/services/cancellation.service";
-import { exportUserData, deleteUserData } from "@/server/services/privacy.service";
+import { requestUserDataExport, deleteUserData } from "@/server/services/privacy.service";
 import { reportMessage } from "@/server/services/moderation.service";
 import {
   getWishlistById,
@@ -274,10 +275,9 @@ describe("IDOR: user A cannot access a wishlist owned by user B", () => {
     mockSession.mockResolvedValue({ user: USER_A });
     mockGetWishlist.mockResolvedValue(wishlistOwnedByB(WISHLIST_ID));
 
-    const res = await DELETE(
-      req(`/api/v1/wishlists/${WISHLIST_ID}`, { method: "DELETE" }),
-      { params: { id: WISHLIST_ID } }
-    );
+    const res = await DELETE(req(`/api/v1/wishlists/${WISHLIST_ID}`, { method: "DELETE" }), {
+      params: { id: WISHLIST_ID },
+    });
 
     expect(res.status).toBe(403);
     expect(deleteWishlist).not.toHaveBeenCalled();
@@ -318,10 +318,9 @@ describe("IDOR: user A cannot access an occasion owned by user B", () => {
     mockSession.mockResolvedValue({ user: USER_A });
     mockGetOccasion.mockResolvedValue(occasionOwnedByB(OCCASION_ID));
 
-    const res = await DELETE(
-      req(`/api/v1/occasions/${OCCASION_ID}`, { method: "DELETE" }),
-      { params: { id: OCCASION_ID } }
-    );
+    const res = await DELETE(req(`/api/v1/occasions/${OCCASION_ID}`, { method: "DELETE" }), {
+      params: { id: OCCASION_ID },
+    });
 
     expect(res.status).toBe(403);
     expect(deleteOccasion).not.toHaveBeenCalled();
@@ -437,10 +436,15 @@ describe("Unauthenticated requests to protected endpoints return 401", () => {
       [],
     ],
     [
-      "GET /api/v1/users/me/export",
+      "POST /api/v1/users/me/data-export",
       async () =>
-        (await import("@/app/api/v1/users/me/export/route")).GET(req("/api/v1/users/me/export")),
-      [exportUserData as jest.Mock],
+        (await import("@/app/api/v1/users/me/data-export/route")).POST(
+          req("/api/v1/users/me/data-export", {
+            method: "POST",
+            body: { confirmOtp: "123456" },
+          })
+        ),
+      [requestUserDataExport as jest.Mock],
     ],
     [
       "DELETE /api/v1/users/me",

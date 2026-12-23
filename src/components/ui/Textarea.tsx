@@ -41,3 +41,74 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(
 );
 
 Textarea.displayName = "Textarea";
+```
+
+File: src/components/ui/Textarea.stories.tsx
+```tsx
+import type { Meta, StoryObj } from "@storybook/react";
+import { Textarea } from "./Textarea";
+
+const meta: Meta<typeof Textarea> = {
+  title: "UI/Textarea",
+  component: Textarea,
+  tags: ["autodocs"],
+  argTypes: {
+    disabled: { control: "boolean" },
+    readOnly: { control: "boolean" },
+    placeholder: { control: "text" },
+    rows: { control: "number" },
+  },
+  args: {
+    label: "Description",
+    placeholder: "Enter a description...",
+    rows: 4,
+  },
+};
+
+export default meta;
+type Story = StoryObj<typeof Textarea>;
+
+export const Default: Story = {};
+
+export const WithHint: Story = {
+  args: {
+    hint: "Maximum 500 characters.",
+  },
+};
+
+export const WithValue: Story = {
+  args: {
+    defaultValue: "This is a pre-filled description.",
+  },
+};
+
+export const Disabled: Story = {
+  args: {
+    disabled: true,
+    defaultValue: "This field is disabled.",
+  },
+};
+
+export const Loading: Story = {
+  args: {
+    disabled: true,
+    readOnly: true,
+    "aria-busy": true,
+    placeholder: "Loading...",
+  },
+};
+
+export const Error: Story = {
+  args: {
+    error: "Description is required.",
+    defaultValue: "",
+  },
+};
+
+export const ErrorWithHint: Story = {
+  args: {
+    hint: "Maximum 500 characters.",
+    error: "Description is too long.",
+    defaultValue: "A very long description that exceeds the limit.",
+  },
+};

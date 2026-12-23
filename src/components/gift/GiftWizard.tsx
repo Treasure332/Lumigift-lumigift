@@ -237,6 +237,11 @@ export function GiftWizard() {
     if (tpl.suggestedMessage) {
       setValue("message", tpl.suggestedMessage);
     }
+    // Occasion sets the default card theme; the sender can still change it in ThemePicker.
+    setValue("occasion", tpl.id === BLANK_TEMPLATE.id ? undefined : tpl.id);
+    if (tpl.themeId) {
+      setValue("themeId", tpl.themeId);
+    }
     const next = STEP_RECIPIENT;
     persistDraft(next);
     setStep(next);
@@ -324,7 +329,7 @@ export function GiftWizard() {
         setLoading(false);
       }
     },
-    [isOnline]
+    [isOnline, theme]
   );
 
   const onSubmit = async (data: CreateGiftFormInput) => {
@@ -450,6 +455,26 @@ export function GiftWizard() {
             />
             {errors.message && <span className="input-error-msg">{errors.message.message}</span>}
           </div>
+          <ThemePicker selectedId={theme.id} onChange={setTheme} />
+
+          {/* Public visibility opt-in — explicit and off by default (issue #702) */}
+          <div className={styles.publicToggle}>
+            <label className={styles.publicToggleLabel}>
+              <input
+                type="checkbox"
+                className={styles.publicToggleCheckbox}
+                {...register("isPublic")}
+              />
+              <span>
+                <strong>Share publicly</strong>
+                <span className={styles.publicToggleHint}>
+                  Feature this gift on the public explore page. Amount and recipient identity are
+                  always hidden.
+                </span>
+              </span>
+            </label>
+          </div>
+
           <div className={styles.nav}>
             <Button variant="secondary" onClick={back}>
               Back
@@ -513,6 +538,7 @@ export function GiftWizard() {
           <GiftPreviewCard
             data={getValues()}
             template={template}
+            theme={theme}
             onEdit={(targetStep) => {
               persistDraft(targetStep);
               setStep(targetStep);

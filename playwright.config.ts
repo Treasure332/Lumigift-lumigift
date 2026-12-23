@@ -13,6 +13,15 @@ import { defineConfig, devices } from "@playwright/test";
  *     • mobile-chrome   — Pixel 5 (Android / Chromium)
  *     • mobile-safari   — iPhone 12 (iOS / WebKit)
  *
+ *   Mobile viewport E2E coverage (Issue #712 — send/claim flows):
+ *     • mobile-375-chromium — iPhone SE viewport (375 × 812) on Chromium
+ *     • mobile-375-webkit   — iPhone SE viewport (375 × 812) on WebKit
+ *     • mobile-390-chromium — iPhone 14 viewport (390 × 844) on Chromium
+ *     • mobile-390-webkit   — iPhone 14 viewport (390 × 844) on WebKit
+ *
+ *   Failure screenshots are captured via `screenshot: "only-on-failure"` and
+ *   uploaded as CI artifacts by the workflow.
+ *
  * All projects run through Playwright route-interception mocks so no real
  * money ever moves and no live external services are contacted.
  *
@@ -29,13 +38,16 @@ import { defineConfig, devices } from "@playwright/test";
  *  5. If a browser fails consistently but others pass, open a triage issue
  *     tagged `browser:<name>` and add a `test.skip` with a link to that issue.
  *
- * Closes #125, #126
+ * Closes #125, #126, #712
  */
 export default defineConfig({
   testDir: "./e2e",
   // Exclude visual regression tests — those run under playwright.visual.config.ts
   testIgnore: ["**/visual/**"],
   timeout: 60_000,
+  // Live Stellar testnet tests (tagged @testnet) are excluded from the default
+  // run and only execute when E2E_TESTNET=1 (see .github/workflows/e2e-testnet-nightly.yml).
+  grepInvert: process.env.E2E_TESTNET ? undefined : /@testnet/,
   retries: process.env.CI ? 2 : 0,
   // Limit parallel workers on CI to avoid flakiness from resource contention
   workers: process.env.CI ? 2 : undefined,
@@ -105,6 +117,69 @@ export default defineConfig({
        */
       name: "mobile-safari",
       use: { ...devices["iPhone 12"] },
+    },
+
+    // ── Mobile viewport E2E projects (Issue #712 — send/claim flows) ──────
+
+    {
+      /**
+       * iPhone SE viewport (375 × 812) on Chromium.
+       * Issue #712: triage tag `viewport:mobile-375-chromium`
+       * Covers send/claim flows and dashboard tap-target checks.
+       */
+      name: "mobile-375-chromium",
+      use: {
+        ...devices["Desktop Chrome"],
+        viewport: { width: 375, height: 812 },
+        hasTouch: true,
+        isMobile: true,
+        deviceScaleFactor: 2,
+      },
+    },
+    {
+      /**
+       * iPhone SE viewport (375 × 812) on WebKit.
+       * Issue #712: triage tag `viewport:mobile-375-webkit`
+       * Covers send/claim flows and dashboard tap-target checks.
+       */
+      name: "mobile-375-webkit",
+      use: {
+        ...devices["Desktop Safari"],
+        viewport: { width: 375, height: 812 },
+        hasTouch: true,
+        isMobile: true,
+        deviceScaleFactor: 2,
+      },
+    },
+    {
+      /**
+       * iPhone 14 viewport (390 × 844) on Chromium.
+       * Issue #712: triage tag `viewport:mobile-390-chromium`
+       * Covers send/claim flows and dashboard tap-target checks.
+       */
+      name: "mobile-390-chromium",
+      use: {
+        ...devices["Desktop Chrome"],
+        viewport: { width: 390, height: 844 },
+        hasTouch: true,
+        isMobile: true,
+        deviceScaleFactor: 3,
+      },
+    },
+    {
+      /**
+       * iPhone 14 viewport (390 × 844) on WebKit.
+       * Issue #712: triage tag `viewport:mobile-390-webkit`
+       * Covers send/claim flows and dashboard tap-target checks.
+       */
+      name: "mobile-390-webkit",
+      use: {
+        ...devices["Desktop Safari"],
+        viewport: { width: 390, height: 844 },
+        hasTouch: true,
+        isMobile: true,
+        deviceScaleFactor: 3,
+      },
     },
   ],
   // In CI the build has already run; seed the test DB, then start the

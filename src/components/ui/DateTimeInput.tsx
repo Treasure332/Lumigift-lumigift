@@ -15,6 +15,8 @@ import { forwardRef, useId, useEffect, useState } from "react";
 import { localDateTimeToUtcIso, isAmbiguousDstTransition } from "@/lib/dateFormat";
 import styles from "./DateTimeInput.module.css";
 
+// Storybook stories live in DateTimeInput.stories.tsx (issue #643).
+
 export interface DateTimeInputProps extends Omit<
   React.InputHTMLAttributes<HTMLInputElement>,
   "type" | "value" | "onChange"

@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { withErrorHandler, rateLimit, ERROR_CODES } from "@/server/middleware";
 import { requireAdmin } from "@/server/middleware/admin";
-import { adminGetGift, logAdminAction } from "@/server/services/admin-gift.service";
+import { adminGetGift } from "@/server/services/admin-gift.service";
 import { setGiftGracePeriod } from "@/server/services/scheduler.service";
+import { createAuditLog, getAuditLogsForResource } from "@/server/services/audit.service";
 import type { ApiResponse, Gift } from "@/types";
 
 export const GET = withErrorHandler(async (req: NextRequest, context: unknown) => {
@@ -26,9 +27,47 @@ export const GET = withErrorHandler(async (req: NextRequest, context: unknown) =
     );
   }
 
-  logAdminAction(auth.userId, "view_gift", gift.id);
+  await createAuditLog({
+    actor: auth.userId,
+    action: "view_gift",
+    resourceType: "gift",
+    resourceId: gift.id,
+    metadata: { route: "GET /api/v1/admin/gifts/:id" },
+  });
 
   return NextResponse.json<ApiResponse<Gift>>({ success: true, data: gift });
+});
+
+/**
+ * GET /api/v1/admin/gifts/:id/audit-trail
+ *
+ * Returns the audit trail for a single gift so the admin dashboard can render
+ * it on the gift detail view.
+ */
+export const getAuditTrail = withErrorHandler(async (req: NextRequest, context: unknown) => {
+  const auth = await requireAdmin();
+  if (auth instanceof NextResponse) return auth;
+
+  if (!rateLimit(`admin:${auth.userId}`, 60, 60_000)) {
+    return NextResponse.json<ApiResponse<never>>(
+      { success: false, error: "Too many requests", code: "RATE_LIMITED" },
+      { status: 429 }
+    );
+  }
+
+  const { params } = context as { params: { id: string } };
+  const gift = adminGetGift(params.id);
+
+  if (!gift) {
+    return NextResponse.json<ApiResponse<never>>(
+      { success: false, error: "Gift not found", code: ERROR_CODES.GIFT_NOT_FOUND },
+      { status: 404 }
+    );
+  }
+
+  const logs = await getAuditLogsForResource("gift", gift.id);
+
+  return NextResponse.json<ApiResponse<typeof logs>>({ success: true, data: logs });
 });
 
 /**
@@ -60,7 +99,13 @@ export const PATCH = withErrorHandler(async (req: NextRequest, context: unknown)
     );
   }
 
-  logAdminAction(auth.userId, `set_grace_period:${graceDays}`, params.id);
+  await createAuditLog({
+    actor: auth.userId,
+    action: "set_grace_period",
+    resourceType: "gift",
+    resourceId: params.id,
+    metadata: { graceDays },
+  });
 
   return NextResponse.json<ApiResponse<{ giftId: string; graceDays: number }>>({
     success: true,
