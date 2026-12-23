@@ -9,23 +9,26 @@ import {
 } from "@/server/services/gift.service";
 import { decodeGiftCursor, encodeGiftCursor } from "@/server/services/gift-cursor";
 import { withErrorHandler, withCsrf, withBodySizeLimit } from "@/server/middleware";
+import { normalizePhone } from "@/lib/phone";
 import {
   checkIdempotencyKey,
   storeIdempotencyResponse,
   IDEMPOTENCY_KEY_HEADER,
 } from "@/server/idempotency";
+import { getGiftAmountLimits, checkGiftAmountLimit } from "@/server/config/gift-limits";
 import type { ApiResponse, Gift } from "@/types";
 import type { GiftPage, GiftPageOffset } from "@/server/services/gift.service";
 
 const DEFAULT_PAGE = 1;
 const DEFAULT_LIMIT = 10;
 const MAX_LIMIT = 100;
+const IDEMPOTENCY_REPLAYED_HEADER = "Idempotency-Replayed";
 
 export const GET = withErrorHandler(async (req: NextRequest) => {
   const session = await getServerSession(authOptions);
   if (!session?.user) {
     return NextResponse.json<ApiResponse<never>>(
-      { success: false, error: "Unauthorized" },
+      { success: false, error: "Unauthorized", code: "UNAUTHORIZED" },
       { status: 401 }
     );
   }
@@ -100,6 +103,19 @@ export const POST = withErrorHandler(
       if (!validation.success) return validation.response;
       const parsed = validation;
 
+      const normalizedRecipientPhone = normalizePhone(parsed.data.recipientPhone);
+      if (!normalizedRecipientPhone) {
+        return NextResponse.json<ApiResponse<never>>(
+          {
+            success: false,
+            error: "Invalid recipient phone number. Please provide a valid Nigerian phone number.",
+            code: "VALIDATION_ERROR",
+          },
+          { status: 400 }
+        );
+      }
+      parsed.data.recipientPhone = normalizedRecipientPhone;
+
       const userId = (session.user as { id: string }).id;
       const idempotencyKey = req.headers.get(IDEMPOTENCY_KEY_HEADER);
 
@@ -142,7 +158,24 @@ export const POST = withErrorHandler(
       if (idempotencyResult.type === "replay") {
         // Return the original response body — gift was already created.
         // Duplicate requests within the TTL window return 200 with the cached payload.
-        return NextResponse.json(idempotencyResult.body, { status: 200 });
+        return NextResponse.json(idempotencyResult.body, {
+          status: 200,
+          headers: { [IDEMPOTENCY_REPLAYED_HEADER]: "true" },
+        });
+      }
+      // ─────────────────────────────────────────────────────────────────────────
+
+      // ── Regulatory amount cap ─────────────────────────────────────────────────
+      const amountLimit = checkGiftAmountLimit(parsed.data.amount, getGiftAmountLimits());
+      if (!amountLimit.allowed) {
+        return NextResponse.json<ApiResponse<never>>(
+          {
+            success: false,
+            error: amountLimit.message,
+            code: "REGULATORY_LIMIT_EXCEEDED",
+          },
+          { status: 422 }
+        );
       }
       // ─────────────────────────────────────────────────────────────────────────
 

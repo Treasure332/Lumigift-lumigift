@@ -22,7 +22,7 @@ const FOCUSABLE_SELECTORS = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(", ");
 
-interface DialogProps {
+export interface DialogProps {
   open: boolean;
   onClose: () => void;
   /** Element that triggered the dialog — focus returns here on close */
@@ -31,9 +31,25 @@ interface DialogProps {
   children: ReactNode;
   /** id for aria-labelledby — auto-generated from title if omitted */
   labelId?: string;
+  /** Disables all interactive content inside the dialog (e.g. while submitting) */
+  disabled?: boolean;
+  /** Shows a loading indicator and marks the dialog as busy */
+  loading?: boolean;
+  /** Error message announced to assistive technology */
+  error?: string;
 }
 
-export function Dialog({ open, onClose, triggerRef, title, children, labelId }: DialogProps) {
+export function Dialog({
+  open,
+  onClose,
+  triggerRef,
+  title,
+  children,
+  labelId,
+  disabled = false,
+  loading = false,
+  error,
+}: DialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const titleId = labelId ?? `dialog-title-${title.toLowerCase().replace(/\s+/g, "-")}`;
 
@@ -124,6 +140,8 @@ export function Dialog({ open, onClose, triggerRef, title, children, labelId }: 
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
+        aria-busy={loading || undefined}
+        aria-disabled={disabled || undefined}
         className={styles.dialog}
         onKeyDown={handleKeyDown}
         // dialogs need a tabIndex so they can receive focus themselves
@@ -132,7 +150,24 @@ export function Dialog({ open, onClose, triggerRef, title, children, labelId }: 
         <h2 id={titleId} className={styles.title}>
           {title}
         </h2>
-        {children}
+        {loading && (
+          <p role="status" className={styles.status}>
+            Loading…
+          </p>
+        )}
+        {error && (
+          <p role="alert" className={styles.error}>
+            {error}
+          </p>
+        )}
+        <div
+          className={styles.content}
+          // Prevent interaction with content while disabled or loading
+          aria-hidden={disabled || loading ? "true" : undefined}
+          style={disabled || loading ? { pointerEvents: "none", opacity: 0.6 } : undefined}
+        >
+          {children}
+        </div>
       </div>
     </div>,
     document.body

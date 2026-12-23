@@ -12,6 +12,13 @@ import { verifyOtp } from "@/lib/otp";
 import { verifyAuthentication } from "@/lib/webauthn";
 import { serviceLogger } from "@/lib/logger";
 import {
+  CALLBACK_COOKIE_NAME,
+  CSRF_COOKIE_OPTIONS,
+  NEXTAUTH_CSRF_COOKIE_NAME,
+  SESSION_COOKIE_NAME,
+  SESSION_COOKIE_OPTIONS,
+} from "@/lib/auth-cookies";
+import {
   jwtRotationOptions,
   isRefreshTokenRevoked,
   revokeRefreshToken,
@@ -82,21 +89,16 @@ export const authOptions: NextAuthOptions = {
   },
   cookies: {
     sessionToken: {
-      name: isProd ? "__Secure-next-auth.session-token" : "next-auth.session-token",
-      options: secureCookieOptions,
+      name: SESSION_COOKIE_NAME,
+      options: SESSION_COOKIE_OPTIONS,
     },
     callbackUrl: {
-      name: isProd ? "__Secure-next-auth.callback-url" : "next-auth.callback-url",
-      options: secureCookieOptions,
+      name: CALLBACK_COOKIE_NAME,
+      options: SESSION_COOKIE_OPTIONS,
     },
     csrfToken: {
-      // CSRF token must be readable by the login form JS, so HttpOnly is false.
-      // It is still Secure + SameSite=Strict in production.
-      name: isProd ? "__Host-next-auth.csrf-token" : "next-auth.csrf-token",
-      options: {
-        ...secureCookieOptions,
-        httpOnly: false,
-      },
+      name: NEXTAUTH_CSRF_COOKIE_NAME,
+      options: CSRF_COOKIE_OPTIONS,
     },
   },
   providers: [

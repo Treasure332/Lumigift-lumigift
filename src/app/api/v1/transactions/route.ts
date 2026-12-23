@@ -6,7 +6,7 @@
  *
  * Query params:
  *   cursor — opaque pagination cursor from a previous response's `nextCursor`
- *   limit  — items per page (default: 20, max: 50)
+ *   limit  — items per page (default: 25, max: 100)
  *   status — optional filter by gift status
  *
  * Response includes `nextCursor` (null when there are no further pages) and
@@ -27,8 +27,8 @@ import {
 } from "@/server/services/transaction-history.service";
 import type { ApiResponse } from "@/types";
 
-const MAX_LIMIT = 50;
-const DEFAULT_LIMIT = 20;
+const MAX_LIMIT = 100;
+const DEFAULT_LIMIT = 25;
 
 export const GET = withErrorHandler(
   withAuth(async (req: NextRequest) => {

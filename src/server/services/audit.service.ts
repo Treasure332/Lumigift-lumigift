@@ -14,6 +14,7 @@ export type AuditEventType =
   | "stellar_tx_submission"
   // Data subject requests (Issue #145)
   | "data_export_requested"
+  | "data_export_rejected"
   | "data_deletion_requested"
   | "data_deletion_completed"
   | "data_deletion_rejected"
@@ -22,7 +23,16 @@ export type AuditEventType =
   | "support_case_unassigned"
   | "support_case_reassigned"
   // Duplicate registration attempt (Issue #522)
-  | "registration_duplicate_attempt";
+  | "registration_duplicate_attempt"
+  // Admin actions (Issue #649)
+  | "admin_gift_moderation"
+  | "admin_role_change"
+  | "admin_status_override"
+  | "admin_grace_period_change"
+  | "admin_support_reply"
+  | "admin_referral_view"
+  | "admin_reconciliation_view"
+  | "admin_audit_log_view";
 
 export interface AuditLogEntry {
   eventType: AuditEventType;
@@ -71,6 +81,55 @@ export async function createAuditLog(entry: AuditLogEntry): Promise<string> {
   );
 
   return result.rows[0].id;
+}
+
+export interface AdminAuditLogInput {
+  /** Identifier of the admin performing the action. */
+  actor: string;
+  /** The admin action performed (must be an admin_* event type). */
+  action: AdminAuditEventType;
+  /** Type of the resource affected (e.g. "gift", "user", "support_case"). */
+  resourceType: string;
+  /** Identifier of the affected resource. */
+  resourceId: string;
+  /** Optional gift the action relates to, enabling per-gift audit trails. */
+  giftId?: string;
+  /** Additional structured context for the action. */
+  metadata?: Record<string, unknown>;
+  ipAddress?: string;
+  userAgent?: string;
+}
+
+export type AdminAuditEventType = Extract<AuditEventType, `admin_${string}`>;
+
+/**
+ * Records an admin action in the audit log.
+ *
+ * The actor, action, resource type and resource id are always persisted in the
+ * metadata payload so that admin actions remain queryable even when the
+ * resource is not a gift or user.
+ *
+ * @param input - Description of the admin action
+ * @returns The created audit log ID
+ */
+export async function logAdminAction(input: AdminAuditLogInput): Promise<string> {
+  const { actor, action, resourceType, resourceId, giftId, metadata, ipAddress, userAgent } =
+    input;
+
+  return createAuditLog({
+    eventType: action,
+    userId: actor,
+    giftId,
+    ipAddress,
+    userAgent,
+    metadata: {
+      ...(metadata ?? {}),
+      actor,
+      action,
+      resourceType,
+      resourceId,
+    },
+  });
 }
 
 export interface AuditLogQuery {
@@ -309,4 +368,59 @@ export async function* queryAuditLogsStream(
 
     offset += result.rows.length;
   }
+}
+
+/**
+ * Returns the audit trail for a single gift, ordered newest first.
+ * Used by the admin dashboard to display the history of a gift.
+ *
+ * @param giftId - The gift whose audit trail should be returned
+ * @param options - Optional pagination controls
+ * @returns The audit log entries for the gift and the total count
+ */
+export async function getGiftAuditTrail(
+  giftId: string,
+  options: { limit?: number; offset?: number } = {}
+): Promise<{ logs: AuditLogResult[]; total: number }> {
+  return queryAuditLogs({
+    giftId,
+    limit: options.limit,
+    offset: options.offset,
+  });
+}
+
+/** Retention period for audit logs: 2 years (see docs/privacy-data-retention.md). */
+export const AUDIT_LOG_RETENTION_YEARS = 2;
+
+/**
+ * Computes the cutoff date before which audit logs are eligible for purge.
+ *
+ * @param now - Reference time (defaults to the current time)
+ * @returns The cutoff timestamp; entries older than this are past retention
+ */
+export function getAuditLogRetentionCutoff(now: Date = new Date()): Date {
+  const cutoff = new Date(now.getTime());
+  cutoff.setUTCFullYear(cutoff.getUTCFullYear() - AUDIT_LOG_RETENTION_YEARS);
+  return cutoff;
+}
+
+/**
+ * Deletes audit log entries older than the 2 year retention period.
+ *
+ * This is intended to be run by a scheduled maintenance job using a database
+ * role that is permitted to delete from `audit_logs`; the application role
+ * itself is restricted to append-only access.
+ *
+ * @param now - Reference time used to compute the retention cutoff
+ * @returns The number of deleted rows
+ */
+export async function purgeExpiredAuditLogs(now: Date = new Date()): Promise<number> {
+  const cutoff = getAuditLogRetentionCutoff(now);
+
+  const result = await pool.query(
+    `DELETE FROM audit_logs WHERE timestamp < $1`,
+    [cutoff]
+  );
+
+  return result.rowCount ?? 0;
 }

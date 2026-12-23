@@ -17,6 +17,102 @@ import { useCallback, useState } from "react";
 import type { PaymentProvider, PaymentStatus } from "@/types";
 import styles from "./PaymentStatusBanner.module.css";
 
+/* ── Storybook stories ────────────────────────────────────────────────────── */
+
+import type { Meta, StoryObj } from "@storybook/react";
+
+const meta: Meta<typeof PaymentStatusBanner> = {
+  title: "UI/PaymentStatusBanner",
+  component: PaymentStatusBanner,
+  tags: ["autodocs"],
+  parameters: {
+    layout: "centered",
+    a11y: { disable: false },
+  },
+  argTypes: {
+    provider: {
+      control: "select",
+      options: ["paystack", "stripe"],
+      description: "Payment provider that processed the payment.",
+    },
+    status: {
+      control: "select",
+      options: ["pending", "success", "failed", "refunded"],
+      description: "Current lifecycle status of the payment.",
+    },
+    onRefresh: { action: "refresh" },
+    onRetry: { action: "retry" },
+    onContactSupport: { action: "contactSupport" },
+    supportUrl: { control: "text" },
+  },
+};
+
+export default meta;
+type Story = StoryObj<typeof PaymentStatusBanner>;
+
+/** Default: a pending Paystack payment with a refresh action. */
+export const Default: Story = {
+  args: {
+    provider: "paystack",
+    status: "pending",
+    onRefresh: () => {},
+  },
+};
+
+/** Disabled: pending state with no refresh handler — actions are hidden. */
+export const Disabled: Story = {
+  args: {
+    provider: "paystack",
+    status: "pending",
+  },
+};
+
+/** Loading: refresh in flight — button shows busy state. */
+export const Loading: Story = {
+  args: {
+    provider: "stripe",
+    status: "pending",
+    onRefresh: () => new Promise<void>((resolve) => setTimeout(resolve, 60_000)),
+  },
+};
+
+/** Error: failed Stripe payment with retry and support actions. */
+export const Error: Story = {
+  args: {
+    provider: "stripe",
+    status: "failed",
+    onRetry: () => {},
+    onContactSupport: () => {},
+  },
+};
+
+/** Success: confirmed Paystack payment. */
+export const Success: Story = {
+  args: {
+    provider: "paystack",
+    status: "success",
+  },
+};
+
+/** Refunded: refunded Stripe payment with support action. */
+export const Refunded: Story = {
+  args: {
+    provider: "stripe",
+    status: "refunded",
+    onContactSupport: () => {},
+  },
+};
+
+/** Retrying: failed payment with retry in flight. */
+export const Retrying: Story = {
+  args: {
+    provider: "paystack",
+    status: "failed",
+    onRetry: () => new Promise<void>((resolve) => setTimeout(resolve, 60_000)),
+    onContactSupport: () => {},
+  },
+};
+
 /* ── Types ────────────────────────────────────────────────────────────────── */
 
 export interface PaymentStatusBannerProps {

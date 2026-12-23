@@ -43,7 +43,7 @@ export const GET = withErrorHandler(async (req: NextRequest) => {
   const phoneParam = searchParams.get("phone");
   if (!phoneParam) {
     return NextResponse.json<ApiResponse<never>>(
-      { success: false, error: "Phone parameter required" },
+      { success: false, error: "Phone parameter required", code: "VALIDATION_ERROR" },
       { status: 400 }
     );
   }
@@ -51,7 +51,7 @@ export const GET = withErrorHandler(async (req: NextRequest) => {
   const phone = normalizePhone(phoneParam);
   if (!phone) {
     return NextResponse.json<ApiResponse<never>>(
-      { success: false, error: "Invalid phone number" },
+      { success: false, error: "Invalid phone number", code: "VALIDATION_ERROR" },
       { status: 400 }
     );
   }

@@ -3,7 +3,7 @@
  *
  * Tests for CSRF token generation, verification, and the withCsrf middleware.
  * Covers the acceptance criteria:
- *   - Token generated per session and stored in HttpOnly cookie
+ *   - Token is stored in a browser-readable Secure cookie
  *   - POST/PUT/DELETE routes validate the token from request header
  *   - Token mismatch returns HTTP 403
  *   - Cross-origin request simulation (no cookie → 403)
@@ -11,6 +11,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { generateCsrfToken, verifyCsrfToken, setCsrfCookie, withCsrf } from "@/lib/csrf";
+import { CSRF_COOKIE_NAME } from "@/lib/auth-cookies";
 
 // ── Environment setup ─────────────────────────────────────────────────────────
 
@@ -91,18 +92,19 @@ describe("verifyCsrfToken", () => {
 // ── setCsrfCookie ─────────────────────────────────────────────────────────────
 
 describe("setCsrfCookie", () => {
-  it("sets an HttpOnly cookie on the response", () => {
+  it("sets a browser-readable Secure, SameSite=Strict cookie on the response", () => {
     const res = NextResponse.json({});
     const token = generateCsrfToken();
     setCsrfCookie(res, token);
 
-    const cookie = res.cookies.get("csrf-token");
+    const cookie = res.cookies.get(CSRF_COOKIE_NAME);
     expect(cookie).toBeDefined();
     expect(cookie?.value).toBe(token);
-    // next/server cookies API sets httpOnly by default when you pass httpOnly: true
-    // We verify the Set-Cookie header contains HttpOnly
     const setCookieHeader = res.headers.get("set-cookie") ?? "";
-    expect(setCookieHeader.toLowerCase()).toContain("httponly");
+    expect(setCookieHeader).toContain(`${CSRF_COOKIE_NAME}=${token}`);
+    expect(setCookieHeader.toLowerCase()).toContain("secure");
+    expect(setCookieHeader.toLowerCase()).toContain("samesite=strict");
+    expect(setCookieHeader.toLowerCase()).not.toContain("httponly");
   });
 });
 
@@ -124,7 +126,7 @@ function makeRequest(
 
   if (opts.cookieToken) {
     // Set cookie in the constructor so NextRequest can parse it
-    headers["cookie"] = `csrf-token=${opts.cookieToken}`;
+    headers["cookie"] = `${CSRF_COOKIE_NAME}=${opts.cookieToken}`;
   }
 
   return new NextRequest("http://localhost/api/v1/gifts", { method, headers });
@@ -155,8 +157,8 @@ describe("withCsrf middleware", () => {
     const token = generateCsrfToken();
     const handler = makeHandler();
     const wrapped = withCsrf(handler);
-    // Simulate a cross-origin request: attacker can set the header but cannot
-    // set the HttpOnly cookie from a different origin.
+    // Same-origin policy prevents an attacker origin from reading the cookie
+    // to construct the required matching header.
     const req = makeRequest("POST", { headerToken: token });
     const res = await wrapped(req);
     expect(res.status).toBe(403);

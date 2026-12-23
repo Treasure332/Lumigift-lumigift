@@ -8,11 +8,14 @@ import { serverConfig } from "@/server/config";
 import { assertValidTransition } from "./gift-state-machine";
 import { createGiftInvitation } from "./invitation.service";
 import { sendGiftInvitation } from "@/lib/sms";
+import { issueClaimToken } from "./claim-token.service";
+import { sendClaimDeepLinkSms } from "@/lib/sms";
 import { stripHtmlTags } from "@/lib/sanitize";
 import { createAuditLog } from "./audit.service";
 import { sendGiftReceivedEmail } from "@/lib/email";
 import type { GiftCursorPosition } from "./gift-cursor";
 import { incrementFunnelCounter, recordFunnelTransition } from "@/lib/metrics";
+import { recordInAppNotification } from "./in-app-notification.service";
 import {
   findGiftById,
   findGiftsBySender,
@@ -108,7 +111,6 @@ export function hashPhone(phone: string): string {
   return createHash("sha256").update(phone).digest("hex");
 }
 
-
 /**
  * Creates a new gift record and initializes a Paystack payment session.
  *
@@ -177,6 +179,7 @@ export async function createGift(
     amountUsdc,
     message: sanitizedMessage,
     themeId: input.themeId,
+    occasion: input.occasion,
     unlockAt: new Date(input.unlockAt),
     provider: "paystack",
     paymentReference,
@@ -230,14 +233,35 @@ export async function createGift(
       console.error("[gift] Failed to create/send invitation:", err);
       // Don't block gift creation on invitation failure — gift is already persisted
     }
+  } else {
+    // Registered recipient: send a deep-link SMS so they can open the gift directly
+    try {
+      const { rows: senderRows } = await pool.query<{ display_name: string }>(
+        "SELECT display_name FROM users WHERE id = $1",
+        [senderId]
+      );
+      const senderName = senderRows[0]?.display_name || "Someone";
+      const claimToken = await issueClaimToken(id);
+
+      sendClaimDeepLinkSms(input.recipientPhone, claimToken, senderName).catch((err: unknown) =>
+        console.error("[gift] sendClaimDeepLinkSms failed:", err)
+      );
+    } catch (err: unknown) {
+      console.error("[gift] Failed to send deep-link SMS:", err);
+    }
   }
 
   // Send email notification if recipient email is available (optional field)
   if (input.recipientEmail) {
-    sendGiftReceivedEmail(input.recipientEmail, {
-      recipientName: input.recipientName,
-      unlockAt: new Date(input.unlockAt),
-    }).catch((err: unknown) => console.error("[email] gift_received failed:", err));
+    issueClaimToken(id)
+      .then((claimToken) => {
+        sendGiftReceivedEmail(input.recipientEmail!, {
+          recipientName: input.recipientName,
+          unlockAt: new Date(input.unlockAt),
+          claimToken,
+        }).catch((err: unknown) => console.error("[email] gift_received failed:", err));
+      })
+      .catch((err: unknown) => console.error("[email] issueClaimToken failed:", err));
   }
 
   // International payments use Stripe embedded Payment Element — return the
@@ -300,7 +324,11 @@ export async function getGiftById(id: string): Promise<Gift | null> {
  * @returns The updated {@link Gift}, or `null` if the gift does not exist.
  * @throws If the transition from the current status to `status` is not allowed.
  */
-export async function updateGiftStatus(id: string, status: GiftStatus): Promise<Gift | null> {
+export async function updateGiftStatus(
+  id: string,
+  status: GiftStatus,
+  auditMetadata?: Record<string, unknown>
+): Promise<Gift | null> {
   const existing = await findGiftById(id);
   if (!existing) return null;
   assertValidTransition(existing.status, status);
@@ -328,6 +356,23 @@ export async function updateGiftStatus(id: string, status: GiftStatus): Promise<
       console.error("[gift.service] Redis publish failed for gift status change:", err);
     });
 
+  // In-app notification centre (Issue #699). Best-effort; never blocks the update.
+  if (status === "funded") {
+    void recordInAppNotification(
+      { phoneHash: gift.recipientPhoneHash },
+      "gift_received",
+      "You have received a gift on Lumigift.",
+      id
+    );
+  } else if (status === "unlocked") {
+    void recordInAppNotification(
+      { phoneHash: gift.recipientPhoneHash },
+      "gift_unlocked",
+      "A gift you received is now unlocked and ready to claim.",
+      id
+    );
+  }
+
   // Create audit log for status change
   const eventType =
     status === "funded"
@@ -348,6 +393,7 @@ export async function updateGiftStatus(id: string, status: GiftStatus): Promise<
       metadata: {
         previousStatus,
         newStatus: status,
+        ...auditMetadata,
       },
     });
   }
@@ -426,6 +472,18 @@ export function atomicTransitionGiftStatus(
  */
 export async function getGiftsBySender(senderId: string): Promise<Gift[]> {
   return findGiftsBySender(senderId);
+}
+
+/** Removes sender-authored PII from gifts while preserving financial records. */
+export async function redactGiftsForErasedSender(senderId: string): Promise<number> {
+  const { rowCount } = await pool.query(
+    `UPDATE gifts
+     SET recipient_name = 'Deleted user', recipient_email = NULL,
+         message = NULL, media_url = NULL, updated_at = NOW()
+     WHERE sender_id = $1 AND deleted_at IS NULL`,
+    [senderId]
+  );
+  return rowCount ?? 0;
 }
 
 export interface GiftAnalyticsItem {
@@ -617,9 +675,13 @@ export async function getGiftsByRecipient(phone: string): Promise<Gift[]> {
  */
 export async function cancelGift(
   id: string,
-  refundStatus: RefundStatus = "not_required"
+  refundStatus: RefundStatus = "not_required",
+  reasonCode?: number
 ): Promise<Gift | null> {
-  const gift = await updateGiftStatus(id, "cancelled");
+  const gift =
+    reasonCode === undefined
+      ? await updateGiftStatus(id, "cancelled")
+      : await updateGiftStatus(id, "cancelled", { reasonCode });
   if (!gift) return null;
   const { rows } = await pool.query<Gift>(
     `UPDATE gifts
@@ -791,4 +853,69 @@ export function isGiftUnlocked(
   const unlockMs = new Date(gift.unlockAt).getTime();
   const nowMs = typeof now === "number" ? now : now.getTime();
   return nowMs >= unlockMs;
+}
+
+// ─── Explore page ─────────────────────────────────────────────────────────────
+
+export interface PublicGiftPage {
+  gifts: PublicGiftCard[];
+  nextCursor: string | null;
+  total: number;
+}
+
+/**
+ * A sanitised gift card safe for the public explore page.
+ * Amount and recipient identity fields are intentionally omitted.
+ */
+export interface PublicGiftCard {
+  id: string;
+  occasion: string;
+  /** Truncated to 120 characters. */
+  message: string;
+  unlockAt: Date;
+  createdAt: Date;
+}
+
+/**
+ * Returns a paginated list of public gift cards for the explore page.
+ * No PII is included — amount, phone, email, and real name are stripped.
+ *
+ * @param cursor - ID of the last seen gift for cursor-based pagination.
+ * @param limit  - Page size (max 50).
+ */
+export async function getPublicGifts(cursor?: string | null, limit = 20): Promise<PublicGiftPage> {
+  const pageSize = Math.min(limit, 50);
+
+  // Filter: only public, funded/locked/unlocked gifts are featured
+  const publicStatuses: GiftStatus[] = ["funded", "locked", "unlocked", "claimed"];
+  let all = [...gifts.values()]
+    .filter((g) => g.isPublic && publicStatuses.includes(g.status))
+    .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+
+  const startIndex = cursor ? all.findIndex((g) => g.id === cursor) + 1 : 0;
+  const slice = all.slice(startIndex, startIndex + pageSize);
+
+  return {
+    gifts: slice.map((g) => ({
+      id: g.id,
+      occasion: g.message ? "Custom" : "Gift",
+      // Truncate message to 120 chars; never expose full text
+      message: g.message ? g.message.slice(0, 120) : "",
+      unlockAt: g.unlockAt,
+      createdAt: g.createdAt,
+    })),
+    nextCursor: slice.length === pageSize ? slice[slice.length - 1].id : null,
+    total: all.length,
+  };
+}
+
+/**
+ * Removes a gift from the public explore page (admin moderation, issue #702).
+ * Sets isPublic to false without affecting gift status.
+ */
+export async function removeGiftFromExplore(giftId: string): Promise<boolean> {
+  const gift = gifts.get(giftId);
+  if (!gift) return false;
+  gifts.set(giftId, { ...gift, isPublic: false, updatedAt: new Date() });
+  return true;
 }

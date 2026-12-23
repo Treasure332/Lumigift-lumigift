@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import Stripe from "stripe";
 import { updateGiftStatus } from "@/server/services/gift.service";
+import { createNotification } from "@/server/services/notification.service";
+import { createAuditLog } from "@/server/services/audit.service";
 import { serverConfig } from "@/server/config";
 import {
   startTimer,
@@ -72,6 +74,78 @@ export async function POST(req: NextRequest) {
       if (giftId) {
         await updateGiftStatus(giftId, "locked");
         recordStatusTransition(giftId, "pending_payment", "locked", "webhook:stripe");
+        await createNotification({
+          userId: intent.metadata?.userId ?? giftId,
+          type: "payment_received",
+          title: "Payment received",
+          message: `Payment for gift ${giftId} was received successfully.`,
+          metadata: { giftId, provider: "stripe", eventId: event.id },
+        });
+        await createAuditLog({
+          action: "payment_received",
+          entityType: "gift",
+          entityId: giftId,
+          actorId: intent.metadata?.userId ?? null,
+          metadata: {
+            provider: "stripe",
+            eventId: event.id,
+            amount: intent.amount,
+            currency: intent.currency,
+          },
+        });
+      }
+    } else if (eventType === "payment_intent.payment_failed") {
+      const intent = event.data.object as Stripe.PaymentIntent;
+      const giftId = intent.metadata?.giftId;
+      if (giftId) {
+        await updateGiftStatus(giftId, "payment_failed");
+        recordStatusTransition(giftId, "pending_payment", "payment_failed", "webhook:stripe");
+        await createNotification({
+          userId: intent.metadata?.userId ?? giftId,
+          type: "payment_failed",
+          title: "Payment failed",
+          message: `Payment for gift ${giftId} failed.`,
+          metadata: { giftId, provider: "stripe", eventId: event.id },
+        });
+        await createAuditLog({
+          action: "payment_failed",
+          entityType: "gift",
+          entityId: giftId,
+          actorId: intent.metadata?.userId ?? null,
+          metadata: {
+            provider: "stripe",
+            eventId: event.id,
+            amount: intent.amount,
+            currency: intent.currency,
+            failureMessage: intent.last_payment_error?.message ?? null,
+          },
+        });
+      }
+    } else if (eventType === "charge.refunded") {
+      const charge = event.data.object as Stripe.Charge;
+      const giftId = charge.metadata?.giftId;
+      if (giftId) {
+        await updateGiftStatus(giftId, "refunded");
+        recordStatusTransition(giftId, "locked", "refunded", "webhook:stripe");
+        await createNotification({
+          userId: charge.metadata?.userId ?? giftId,
+          type: "gift_refunded",
+          title: "Gift refunded",
+          message: `Gift ${giftId} has been refunded.`,
+          metadata: { giftId, provider: "stripe", eventId: event.id },
+        });
+        await createAuditLog({
+          action: "gift_refunded",
+          entityType: "gift",
+          entityId: giftId,
+          actorId: charge.metadata?.userId ?? null,
+          metadata: {
+            provider: "stripe",
+            eventId: event.id,
+            amount: charge.amount_refunded,
+            currency: charge.currency,
+          },
+        });
       }
     }
 

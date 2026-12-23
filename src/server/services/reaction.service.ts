@@ -1,9 +1,9 @@
 /**
  * Gift Reaction Service
  *
- * After claiming, a recipient may send one emoji reaction plus an optional
- * thank-you note. Reactions are immutable once submitted and the note is run
- * through a profanity filter before storage. The sender is notified by SMS.
+ * After claiming, a recipient may send or update one emoji reaction plus an
+ * optional thank-you note. Notes are filtered before storage and the sender
+ * is notified by SMS.
  *
  * Issue #343: [product] Add gift reaction and thank-you note from recipient
  */
@@ -60,30 +60,30 @@ export async function getReaction(giftId: string): Promise<GiftReaction | null> 
 }
 
 /**
- * Stores the recipient's reaction. Returns null if a reaction already exists
- * (reactions cannot be edited after submission).
+ * Stores or updates the recipient's reaction.
  */
 export async function createReaction(
   gift: Gift,
   emoji: ReactionEmoji,
   message?: string
-): Promise<GiftReaction | null> {
+): Promise<GiftReaction> {
   const cleaned = message ? filterProfanity(stripHtmlTags(message)?.trim() ?? "") : "";
 
   const { rows } = await pool.query<{ created_at: Date }>(
     "INSERT INTO gift_reactions (gift_id, emoji, message) VALUES ($1, $2, $3) " +
-      "ON CONFLICT (gift_id) DO NOTHING RETURNING created_at",
+      "ON CONFLICT (gift_id) DO UPDATE SET emoji = EXCLUDED.emoji, " +
+      "message = EXCLUDED.message, created_at = NOW() RETURNING created_at",
     [gift.id, emoji, cleaned || null]
   );
-  if (!rows[0]) return null;
+  if (!rows[0]) {
+    throw new Error("Reaction upsert did not return a row");
+  }
 
   // Fire-and-forget sender notification — never block the recipient on SMS.
   pool
     .query<{ phone: string }>("SELECT phone FROM users WHERE id = $1", [gift.senderId])
     .then(({ rows: users }) =>
-      users[0]
-        ? sendGiftReactionNotification(users[0].phone, gift.recipientName, emoji, gift.id)
-        : undefined
+      users[0] ? sendGiftReactionNotification(users[0].phone, gift.recipientName, emoji) : undefined
     )
     .catch((err: unknown) => console.error("[reaction] sender notification failed:", err));
 

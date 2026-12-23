@@ -54,7 +54,9 @@
 @media (max-width: 767px) {
   .links {
     position: fixed;
-    inset: 0 0 0 auto;
+    inset-block: 0;
+    inset-inline-start: auto;
+    inset-inline-end: 0;
     top: 64px;
     width: min(280px, 100vw);
     flex-direction: column;
@@ -62,7 +64,7 @@
     gap: 0;
     padding: var(--space-6);
     background: var(--color-surface-page);
-    border-left: 1px solid var(--color-border-subtle);
+    border-inline-start: 1px solid var(--color-border-subtle);
     box-shadow: var(--shadow-lg);
     z-index: var(--z-dropdown);
     transform: translateX(100%);
@@ -138,8 +140,7 @@
   content: "";
   position: absolute;
   bottom: -4px;
-  left: 0;
-  right: 0;
+  inset-inline: 0;
   height: 2px;
   border-radius: var(--radius-full);
   background: var(--color-brand-primary);
