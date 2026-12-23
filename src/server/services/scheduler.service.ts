@@ -3,6 +3,7 @@ import { sendExpiryGraceReminder } from "@/lib/sms";
 import { serverConfig } from "@/server/config";
 import { gifts, updateGiftStatus, isGiftUnlocked } from "./gift.service";
 import { incrementFunnelCounter } from "@/lib/metrics";
+import { runTtlKeeper } from "./ttl-keeper.service";
 import { recordInAppNotification } from "./in-app-notification.service";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -165,4 +166,76 @@ export async function setGiftGracePeriod(giftId: string, graceDays: number): Pro
     [giftId, dueAt]
   );
   return (result.rowCount ?? 0) > 0;
+}
+
+/** Contracts whose TTL drops below this threshold without extension trigger an alert. */
+const TTL_ALERT_THRESHOLD_DAYS = 30;
+
+let ttlKeeperInFlight: Promise<TtlKeeperJobResult> | null = null;
+
+export interface TtlKeeperJobResult {
+  /** Number of contracts whose TTL was successfully extended. */
+  extended: number;
+  /** Number of contracts that could not be extended. */
+  failed: number;
+  /** Number of contracts still below the 30-day alert threshold. */
+  alerts: number;
+  /** True when a concurrent run was already in progress and this call was skipped. */
+  skipped: boolean;
+}
+
+/**
+ * TTL keeper job — extends the on-chain instance storage TTL for all `locked`
+ * gifts whose escrow contract expires within 60 days, and raises an alert for
+ * any contract whose TTL is below 30 days without being extended.
+ *
+ * Safe against concurrent runs: if a run is already in flight, the call
+ * resolves immediately with `skipped: true` instead of starting a second run.
+ *
+ * In production this is triggered daily via Vercel Cron.
+ *
+ * @returns Counts of extended, failed and alerted contracts.
+ */
+export async function runTtlKeeperJob(): Promise<TtlKeeperJobResult> {
+  if (ttlKeeperInFlight) {
+    console.warn("[scheduler] ttl keeper already running, skipping concurrent invocation");
+    return { extended: 0, failed: 0, alerts: 0, skipped: true };
+  }
+
+  const run = (async (): Promise<TtlKeeperJobResult> => {
+    try {
+      const result = await runTtlKeeper();
+      const alerts = result.alerts ?? 0;
+
+      console.log("[scheduler] ttl keeper complete", {
+        extended: result.extended,
+        failed: result.failed,
+        alerts,
+      });
+
+      if (alerts > 0) {
+        console.error("[scheduler] ALERT: escrow contract TTL below threshold without extension", {
+          thresholdDays: TTL_ALERT_THRESHOLD_DAYS,
+          alerts,
+        });
+      }
+
+      return {
+        extended: result.extended,
+        failed: result.failed,
+        alerts,
+        skipped: false,
+      };
+    } catch (err) {
+      console.error("[scheduler] ttl keeper job failed", err);
+      throw err;
+    }
+  })();
+
+  ttlKeeperInFlight = run;
+  try {
+    return await run;
+  } finally {
+    ttlKeeperInFlight = null;
+  }
 }

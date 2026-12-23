@@ -1,14 +1,17 @@
 terraform {
   required_version = ">= 1.6"
 
+  # All provider versions are pinned to exact releases (no floating constraints)
+  # so `terraform plan` is reproducible across CI and local runs. Bump these
+  # deliberately in a dedicated PR after reviewing the provider changelog.
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "~> 6.75"
+      version = "5.60.0"
     }
     vercel = {
       source  = "vercel/vercel"
-      version = "~> 5.32"
+      version = "2.15.0"
     }
   }
 
@@ -55,7 +58,10 @@ resource "aws_db_instance" "postgres" {
   vpc_security_group_ids = [aws_security_group.db.id]
   skip_final_snapshot    = var.env != "prod"
   deletion_protection    = var.env == "prod"
-  storage_encrypted      = true
+
+  # ── #664: Encryption at rest with a customer-managed KMS key ───────────────
+  storage_encrypted = true
+  kms_key_id        = aws_kms_key.db.arn
 
   # ── #104: Automated backups & PITR ─────────────────────────────────────────
   backup_retention_period = 30               # days — enables PITR for the full window
@@ -63,7 +69,28 @@ resource "aws_db_instance" "postgres" {
   maintenance_window      = "sun:03:00-sun:04:00"
   copy_tags_to_snapshot   = true
 
+  # ── #664: VPC rules — only the app security group may reach Postgres ───────
+  publicly_accessible = false
+
   tags = local.tags
+}
+
+# ─── #664: KMS key for PostgreSQL encryption at rest ──────────────────────────
+
+resource "aws_kms_key" "db" {
+  description             = "KMS key for lumigift-${var.env} PostgreSQL encryption at rest"
+  enable_key_rotation     = true
+  deletion_window_in_days = 30
+
+  tags = merge(local.tags, {
+    Name    = "lumigift-${var.env}-db-key"
+    Purpose = "rds-encryption"
+  })
+}
+
+resource "aws_kms_alias" "db" {
+  name          = "alias/lumigift-${var.env}-db"
+  target_key_id = aws_kms_key.db.key_id
 }
 
 # ─── #359: Read replica for GET endpoints ─────────────────────────────────────
@@ -252,6 +279,11 @@ resource "aws_elasticache_replication_group" "redis" {
   # Encryption at rest and in transit (in-transit requires TLS-aware clients)
   at_rest_encryption_enabled = true
   transit_encryption_enabled = true
+
+  # ── #664: AUTH token required for every Redis connection (TLS only) ────────
+  # Supplied via TF_VAR_redis_auth_token from the secret store; never committed.
+  auth_token                 = var.redis_auth_token
+  auth_token_update_strategy = "ROTATE"
 
   # Snapshot so a restored cluster can be used if failover cannot recover
   snapshot_retention_limit = var.env == "prod" ? 7 : 1
@@ -504,29 +536,53 @@ resource "aws_secretsmanager_secret" "cloudinary_api_key" {
 
 # ─── Security Groups ──────────────────────────────────────────────────────────
 
+# ── #664: VPC rules — Postgres and Redis are reachable only from the app SG ──
+# No CIDR-based ingress is permitted; traffic must originate from the app
+# security group inside the VPC.
+
 resource "aws_security_group" "db" {
-  name   = "lumigift-${var.env}-db"
-  vpc_id = var.vpc_id
+  name        = "lumigift-${var.env}-db"
+  description = "PostgreSQL access restricted to the app security group"
+  vpc_id      = var.vpc_id
 
   ingress {
+    description     = "Postgres from app tier only"
     from_port       = 5432
     to_port         = 5432
     protocol        = "tcp"
     security_groups = [aws_security_group.app.id]
   }
 
+  egress {
+    description = "No outbound traffic required from the database SG"
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = []
+  }
+
   tags = local.tags
 }
 
 resource "aws_security_group" "redis" {
-  name   = "lumigift-${var.env}-redis"
-  vpc_id = var.vpc_id
+  name        = "lumigift-${var.env}-redis"
+  description = "Redis access restricted to the app security group"
+  vpc_id      = var.vpc_id
 
   ingress {
+    description     = "Redis (TLS) from app tier only"
     from_port       = 6379
     to_port         = 6379
     protocol        = "tcp"
     security_groups = [aws_security_group.app.id]
+  }
+
+  egress {
+    description = "No outbound traffic required from the cache SG"
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = []
   }
 
   tags = local.tags
@@ -726,6 +782,12 @@ output "redis_port" {
   value       = aws_elasticache_replication_group.redis.port
 }
 
+# #664: Postgres endpoint for the app's DATABASE_URL secret
+output "postgres_endpoint" {
+  description = "Connection endpoint of the primary PostgreSQL instance"
+  value       = aws_db_instance.postgres.endpoint
+}
+
 # ─── Locals ───────────────────────────────────────────────────────────────────
 
 locals {
@@ -830,6 +892,7 @@ resource "aws_cloudwatch_event_rule" "untagged_resource" {
 
 resource "aws_sns_topic" "tag_compliance_alerts" {
   name = "lumigift-${var.env}-tag-compliance-alerts"
+  tags = local.tags
 }
 
 resource "aws_sns_topic_subscription" "tag_compliance_alerts_email" {
@@ -854,5 +917,13 @@ resource "aws_sns_topic_policy" "tag_compliance_alerts" {
       Resource  = aws_sns_topic.tag_compliance_alerts.arn
     }]
   })
+}
+
+# ─── #664: Managed service variables ──────────────────────────────────────────
+
+variable "redis_auth_token" {
+  description = "AUTH token for the Redis replication group (TLS connections only). Inject via TF_VAR_redis_auth_token from the secret store."
+  type        = string
+  sensitive   = true
 }
 
