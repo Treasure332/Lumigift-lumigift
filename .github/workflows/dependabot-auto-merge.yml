@@ -17,8 +17,16 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Auto-merge patch updates
-        if: steps.metadata.outputs.update-type == 'version-update:semver-patch'
+      # Scope: patch-level npm and Cargo updates only. Minor/major updates
+      # stay open for human review; github-actions and terraform patches are
+      # not auto-merged. Security PRs are reviewed like any other PR.
+      # --auto only merges after the required status checks on main
+      # (lint-and-type-check, test, build) pass, per branch protection.
+      - name: Auto-merge patch updates (npm / cargo)
+        if: >-
+          steps.metadata.outputs.update-type == 'version-update:semver-patch' &&
+          (steps.metadata.outputs.package-ecosystem == 'npm_and_yarn' ||
+           steps.metadata.outputs.package-ecosystem == 'cargo')
         run: gh pr merge --auto --squash "$PR_URL"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}

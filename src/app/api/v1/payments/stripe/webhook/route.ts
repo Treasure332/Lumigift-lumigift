@@ -27,6 +27,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import Stripe from "stripe";
 import { updateGiftStatus } from "@/server/services/gift.service";
+import { createNotification } from "@/server/services/notification.service";
 import { createAuditLog } from "@/server/services/audit.service";
 import { getStripeClient } from "@/lib/stripe";
 import { serverConfig } from "@/server/config";
@@ -91,14 +92,22 @@ export async function POST(req: NextRequest) {
         if (giftId) {
           await updateGiftStatus(giftId, "locked");
           recordStatusTransition(giftId, "pending_payment", "locked", "webhook:stripe");
+          await createNotification({
+            userId: intent.metadata?.userId ?? giftId,
+            type: "payment_received",
+            title: "Payment received",
+            message: `Payment for gift ${giftId} was received successfully.`,
+            metadata: { giftId, provider: "stripe", eventId: event.id },
+          });
           await createAuditLog({
             eventType: "payment_received",
             giftId,
-            userId: intent.metadata?.senderId,
+            userId: intent.metadata?.senderId ?? intent.metadata?.userId,
             amountNgn: intent.metadata?.amountNgn ? Number(intent.metadata.amountNgn) : undefined,
             amountUsdc: intent.metadata?.amountUsdc,
             metadata: {
               provider: "stripe",
+              eventId: event.id,
               paymentIntentId: intent.id,
               amountCents: intent.amount,
               currency: intent.currency,
@@ -113,13 +122,24 @@ export async function POST(req: NextRequest) {
         const giftId = intent.metadata?.giftId;
         if (giftId) {
           await updateGiftStatus(giftId, "cancelled");
+          recordStatusTransition(giftId, "pending_payment", "cancelled", "webhook:stripe");
+          await createNotification({
+            userId: intent.metadata?.userId ?? giftId,
+            type: "payment_failed",
+            title: "Payment failed",
+            message: `Payment for gift ${giftId} failed.`,
+            metadata: { giftId, provider: "stripe", eventId: event.id },
+          });
           await createAuditLog({
             eventType: "payment_failed",
             giftId,
-            userId: intent.metadata?.senderId,
+            userId: intent.metadata?.senderId ?? intent.metadata?.userId,
             metadata: {
               provider: "stripe",
+              eventId: event.id,
               paymentIntentId: intent.id,
+              amountCents: intent.amount,
+              currency: intent.currency,
               failureMessage: intent.last_payment_error?.message ?? "unknown",
             },
           });
@@ -135,13 +155,24 @@ export async function POST(req: NextRequest) {
         const giftId = (charge.metadata as Record<string, string> | undefined)?.giftId ?? null;
         if (giftId) {
           await updateGiftStatus(giftId, "cancelled");
+          recordStatusTransition(giftId, "locked", "cancelled", "webhook:stripe");
+          await createNotification({
+            userId: charge.metadata?.userId ?? giftId,
+            type: "gift_refunded",
+            title: "Gift refunded",
+            message: `Gift ${giftId} has been refunded.`,
+            metadata: { giftId, provider: "stripe", eventId: event.id },
+          });
           await createAuditLog({
             eventType: "gift_refunded",
             giftId,
+            userId: charge.metadata?.userId,
             metadata: {
               provider: "stripe",
+              eventId: event.id,
               chargeId: charge.id,
               amountRefundedCents: charge.amount_refunded,
+              currency: charge.currency,
             },
           });
         }

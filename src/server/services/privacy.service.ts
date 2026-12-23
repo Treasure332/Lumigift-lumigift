@@ -1,15 +1,14 @@
-import { randomUUID } from "crypto";
+import { createHash, randomBytes, randomUUID } from "crypto";
 import pool from "@/lib/db";
 import { verifyOtp } from "@/lib/otp";
 import { AppError } from "@/server/errors";
 import { createAuditLog } from "./audit.service";
+import { CANCELLABLE_STATUSES, cancelGiftForSender } from "./cancellation.service";
+import { getGiftsBySender, getGiftsByRecipient, hashPhone } from "./gift.service";
 import {
-  getGiftsBySender,
-  getGiftsByRecipient,
-  hashPhone,
-  redactGiftsForErasedSender,
-} from "./gift.service";
-import { getTransactionHistory } from "./transaction-history.service";
+  getTransactionHistoryByCursor,
+  type TransactionRecord,
+} from "./transaction-history.service";
 import { serverConfig } from "@/server/config";
 import { sendNotification, NotificationChannel } from "./notification.service";
 import type { Gift, GiftStatus } from "@/types";
@@ -33,7 +32,7 @@ export interface RequestContext {
   userAgent?: string;
 }
 
-/** Sender-side statuses that still have money in flight — erasure must wait. */
+/** Sender-side statuses that can still be cancelled or refunded before erasure. */
 const ACTIVE_GIFT_STATUSES: ReadonlySet<GiftStatus> = new Set<GiftStatus>([
   "pending_payment",
   "funded",
@@ -49,11 +48,25 @@ export interface DataExport {
   profile: Record<string, unknown> | null;
   notificationPreferences: Record<string, unknown>[];
   knownDevices: Record<string, unknown>[];
-  giftsSent: Gift[];
+  giftsSent: Omit<Gift, "recipientPhoneHash">[];
   giftsReceived: Omit<Gift, "recipientPhoneHash" | "senderId">[];
-  transactions: Record<string, unknown>[];
+  transactions: TransactionRecord[];
   auditTrail: Record<string, unknown>[];
   dataSubjectRequests: Record<string, unknown>[];
+}
+
+async function getAllTransactions(userId: string): Promise<TransactionRecord[]> {
+  const transactions: TransactionRecord[] = [];
+  let cursor: string | undefined;
+
+  do {
+    const page = await getTransactionHistoryByCursor(userId, { cursor, limit: 50 });
+    transactions.push(...page.items);
+    cursor = page.nextCursor ?? undefined;
+    if (!page.hasMore) break;
+  } while (cursor);
+
+  return transactions;
 }
 
 async function recordRequest(
@@ -76,7 +89,7 @@ async function recordRequest(
 export async function exportUserData(ctx: RequestContext): Promise<DataExport> {
   const [profile, prefs, devices, audit, requests, transactions] = await Promise.all([
     pool.query(
-      "SELECT id, phone, name, role, created_at, updated_at FROM users WHERE id = $1 AND deleted_at IS NULL",
+      "SELECT id, phone, email, name, display_name, role, created_at, updated_at FROM users WHERE id = $1 AND deleted_at IS NULL",
       [ctx.userId]
     ),
     pool.query(
@@ -95,12 +108,16 @@ export async function exportUserData(ctx: RequestContext): Promise<DataExport> {
       "SELECT request_type, status, reason, requested_at, completed_at FROM data_subject_requests WHERE user_id = $1 ORDER BY requested_at DESC",
       [ctx.userId]
     ),
-    getTransactionHistory(ctx.userId, { limit: 100 }).then(
-      (page) => page.items
-    ),
+    getAllTransactions(ctx.userId),
   ]);
 
-  const giftsSent = await getGiftsBySender(ctx.userId);
+  if (!profile.rows[0]) {
+    throw new AppError("NOT_FOUND", "User not found", 404);
+  }
+
+  const giftsSent = (await getGiftsBySender(ctx.userId)).map(
+    ({ recipientPhoneHash: _hash, ...gift }) => gift
+  );
   const giftsReceived = (await getGiftsByRecipient(ctx.phone)).map(
     ({ recipientPhoneHash: _h, senderId: _s, ...rest }) => rest
   );
@@ -116,7 +133,7 @@ export async function exportUserData(ctx: RequestContext): Promise<DataExport> {
   return {
     formatVersion: EXPORT_FORMAT_VERSION,
     generatedAt: new Date().toISOString(),
-    profile: profile.rows[0] ?? null,
+    profile: profile.rows[0],
     notificationPreferences: prefs.rows,
     knownDevices: devices.rows,
     giftsSent,
@@ -125,6 +142,28 @@ export async function exportUserData(ctx: RequestContext): Promise<DataExport> {
     auditTrail: audit.rows,
     dataSubjectRequests: requests.rows,
   };
+}
+
+/** Re-authenticates an export request with a single-use OTP before collecting data. */
+export async function requestUserDataExport(ctx: RequestContext, otp: string): Promise<DataExport> {
+  const verification = await verifyOtp(ctx.phone, otp);
+  if (!verification.success) {
+    await recordRequest(ctx, "export", "rejected", "verification_failed");
+    await createAuditLog({
+      eventType: "data_export_rejected",
+      userId: ctx.userId,
+      ipAddress: ctx.ipAddress,
+      userAgent: ctx.userAgent,
+      metadata: { reason: "verification_failed" },
+    });
+    throw new AppError(
+      "VERIFICATION_FAILED",
+      "We couldn't verify that code. Please try again.",
+      401
+    );
+  }
+
+  return exportUserData(ctx);
 }
 
 async function rejectDeletion(
@@ -145,13 +184,17 @@ async function rejectDeletion(
 
 /**
  * Erases the user's personal data after re-verifying phone ownership with a
- * fresh OTP. Financial records are pseudonymised rather than deleted.
+ * fresh OTP. Cancellable gifts are cancelled and eligible payments refunded
+ * before the user's identifying data is anonymised.
  *
  * @throws {@link AppError} `VERIFICATION_FAILED` (401) if the OTP is wrong.
- * @throws {@link AppError} `ACCOUNT_HAS_ACTIVE_GIFTS` (409) while any sent gift
- *   still has money in flight — the user must cancel or wait for it to settle.
+ * @throws {@link AppError} `REFUND_FAILED` (502) when any pending gift cannot
+ *   be cancelled or refunded.
  */
-export async function deleteUserData(ctx: RequestContext, otp: string): Promise<void> {
+export async function deleteUserData(
+  ctx: RequestContext,
+  otp: string
+): Promise<{ cancelledGifts: number }> {
   await createAuditLog({
     eventType: "data_deletion_requested",
     userId: ctx.userId,
@@ -168,18 +211,27 @@ export async function deleteUserData(ctx: RequestContext, otp: string): Promise<
     );
   }
 
-  const active = (await getGiftsBySender(ctx.userId)).filter((g) =>
-    ACTIVE_GIFT_STATUSES.has(g.status)
+  const cancellableGifts = (await getGiftsBySender(ctx.userId)).filter((gift) =>
+    CANCELLABLE_STATUSES.has(gift.status)
   );
-  if (active.length > 0) {
+  let cancelledGifts = 0;
+  try {
+    for (const gift of cancellableGifts) {
+      await cancelGiftForSender(gift);
+      cancelledGifts++;
+    }
+  } catch (err) {
     await rejectDeletion(
       ctx,
-      "active_gifts",
-      new AppError(
-        "ACCOUNT_HAS_ACTIVE_GIFTS",
-        `You have ${active.length} gift(s) still in progress. Cancel them or wait until they are claimed before deleting your account.`,
-        409
-      )
+      "gift_cancellation_failed",
+      err instanceof AppError
+        ? err
+        : new AppError(
+            "GIFT_CANCELLATION_FAILED",
+            "We couldn't cancel and refund all pending gifts. Please try again or contact support.",
+            502,
+            err
+          )
     );
   }
 
@@ -196,10 +248,41 @@ export async function deleteUserData(ctx: RequestContext, otp: string): Promise<
       "UPDATE gift_invitations SET recipient_phone = '[redacted]' WHERE recipient_phone_hash = $1",
       [hashPhone(ctx.phone)]
     );
-    // Overwrite PII but keep the row so gifts/payments/audit logs stay linked.
+    // Retain financial records while removing personal details from gifts.
     await client.query(
-      "UPDATE users SET phone = 'deleted:' || id, name = 'Deleted user', deleted_at = NOW(), updated_at = NOW() WHERE id = $1",
+      `UPDATE gifts
+       SET recipient_name = 'Deleted user', recipient_email = NULL,
+           message = NULL, media_url = NULL, updated_at = NOW()
+       WHERE sender_id = $1 AND deleted_at IS NULL`,
       [ctx.userId]
+    );
+    await client.query(
+      `UPDATE gifts
+       SET recipient_name = 'Deleted user', recipient_email = NULL, updated_at = NOW()
+       WHERE recipient_phone_hash = $1 AND deleted_at IS NULL`,
+      [hashPhone(ctx.phone)]
+    );
+    // Overwrite identifying user fields but keep the row for financial references.
+    const userUpdate = await client.query(
+      `UPDATE users
+       SET phone = 'deleted:' || id, phone_hash = NULL, name = 'Deleted user',
+           display_name = 'Deleted user',
+           email = NULL, scheduled_deletion_at = NULL, deletion_cancel_token = NULL,
+           deleted_at = NOW(), updated_at = NOW()
+       WHERE id = $1 AND deleted_at IS NULL`,
+      [ctx.userId]
+    );
+    if (userUpdate.rowCount === 0) {
+      throw new AppError("NOT_FOUND", "User not found", 404);
+    }
+    const anonymisedPhone = createHash("sha256")
+      .update(`${randomBytes(32).toString("hex")}:${ctx.phone}`)
+      .digest("hex");
+    await client.query(
+      `INSERT INTO account_deletion_log
+         (user_id, anonymised_phone, cancelled_gifts, ip_address, user_agent)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [ctx.userId, anonymisedPhone, cancelledGifts, ctx.ipAddress ?? null, ctx.userAgent ?? null]
     );
     await client.query("COMMIT");
   } catch (err) {
@@ -209,16 +292,16 @@ export async function deleteUserData(ctx: RequestContext, otp: string): Promise<
     client.release();
   }
 
-  const redactedGifts = await redactGiftsForErasedSender(ctx.userId);
-
   await recordRequest(ctx, "deletion", "completed");
   await createAuditLog({
     eventType: "data_deletion_completed",
     userId: ctx.userId,
     ipAddress: ctx.ipAddress,
     userAgent: ctx.userAgent,
-    metadata: { redactedGifts },
+    metadata: { cancelledGifts },
   });
+
+  return { cancelledGifts };
 }
 
 // ─── Grace-period account deletion (Issue #516) ───────────────────────────────
@@ -317,7 +400,10 @@ export async function scheduleAccountDeletion(
     userId: ctx.userId,
     ipAddress: ctx.ipAddress,
     userAgent: ctx.userAgent,
-    metadata: { scheduledDeletionAt: scheduledDeletionAt.toISOString(), status: "pending_grace_period" },
+    metadata: {
+      scheduledDeletionAt: scheduledDeletionAt.toISOString(),
+      status: "pending_grace_period",
+    },
   });
 
   return { scheduledDeletionAt: scheduledDeletionAt.toISOString() };
@@ -339,7 +425,11 @@ export async function cancelAccountDeletion(token: string): Promise<{ userId: st
   if (rows.length === 0) return null;
 
   const userId = rows[0].id;
-  await createAuditLog({ eventType: "data_deletion_rejected", userId, metadata: { reason: "cancelled_by_user" } });
+  await createAuditLog({
+    eventType: "data_deletion_rejected",
+    userId,
+    metadata: { reason: "cancelled_by_user" },
+  });
   return { userId };
 }
 
@@ -381,7 +471,8 @@ async function purgeOneAccount(userId: string, phone: string): Promise<void> {
     );
     await client.query(
       `UPDATE users
-       SET phone = 'deleted:' || id, name = 'Deleted user', email = NULL,
+       SET phone = 'deleted:' || id, name = 'Deleted user',
+           display_name = 'Deleted user', email = NULL,
            scheduled_deletion_at = NULL, deletion_cancel_token = NULL,
            deleted_at = NOW(), updated_at = NOW()
        WHERE id = $1`,

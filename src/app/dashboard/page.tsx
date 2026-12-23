@@ -7,6 +7,8 @@ import Link from "next/link";
 import { VirtualGiftList } from "@/components/gift/VirtualGiftList";
 import { GiftCardSkeleton } from "@/components/gift/GiftCardSkeleton";
 import { OfflineBanner } from "@/components/ui/OfflineBanner";
+import { InstallPrompt } from "@/components/pwa/InstallPrompt";
+import { useInstallPrompt } from "@/contexts/InstallPromptContext";
 import styles from "./page.module.css";
 import type { ApiResponse } from "@/types";
 import type { GiftAnalytics, GiftPage } from "@/server/services/gift.service";
@@ -84,6 +86,7 @@ export default function DashboardPage() {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  const { canInstall, isDismissed, markEngaged } = useInstallPrompt();
 
   const urlSearch = searchParams.get("search") ?? "";
   const urlStatus = normalizeStatus(searchParams.get("status"));
@@ -169,6 +172,19 @@ export default function DashboardPage() {
     refetchInterval: 30_000,
   });
 
+  // Issue #644: the install banner is only surfaced once the user has sent or
+  // claimed at least one gift. Engagement is derived from analytics data and
+  // persisted by the install prompt context.
+  const hasSentOrClaimedGift = Boolean(
+    analytics && (analytics.totalGiftsSent > 0 || analytics.claimedGiftCount > 0),
+  );
+
+  useEffect(() => {
+    if (hasSentOrClaimedGift) markEngaged();
+  }, [hasSentOrClaimedGift, markEngaged]);
+
+  const showInstallBanner = hasSentOrClaimedGift && canInstall && !isDismissed;
+
   const canGoNext = Boolean(data?.nextCursor) && !isFetching;
   const canGoPrev = stackIndex > 0 && !isFetching;
 
@@ -234,6 +250,8 @@ export default function DashboardPage() {
       <div className="container">
         <OfflineBanner />
         <h1 className={styles.title}>Your Gifts</h1>
+
+        {showInstallBanner && <InstallPrompt />}
 
         <section className={styles.analytics} aria-labelledby="analytics-title">
           <div className={styles.analyticsHeader}>

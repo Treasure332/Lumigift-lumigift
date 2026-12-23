@@ -1,0 +1,91 @@
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 1rem;
+}
+
+.card {
+  background: var(--color-bg-elevated, #16161f);
+  border: 1px solid var(--color-border, #2a2a3a);
+  border-radius: 14px;
+  padding: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.cardHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.cardEmoji {
+  font-size: 1.5rem;
+  line-height: 1;
+}
+
+.unlockDate {
+  font-size: 0.75rem;
+  color: var(--color-text-muted, #9898b0);
+  font-weight: 600;
+}
+
+.message {
+  font-size: 0.875rem;
+  color: var(--color-text-secondary, #c0c0d0);
+  font-style: italic;
+  line-height: 1.5;
+  margin: 0;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+
+.meta {
+  font-size: 0.6875rem;
+  color: var(--color-text-muted, #9898b0);
+  margin: 0;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--color-border-subtle, #1e1e2a);
+}
+
+.sentinel {
+  height: 1px;
+  margin-top: 2rem;
+}
+
+.loading {
+  text-align: center;
+  color: var(--color-text-muted, #9898b0);
+  font-size: 0.875rem;
+  padding: 1rem;
+}
+
+.empty {
+  text-align: center;
+  color: var(--color-text-muted, #9898b0);
+  font-size: 1rem;
+  padding: 3rem 0;
+}
+
+.end {
+  text-align: center;
+  color: var(--color-text-muted, #9898b0);
+  font-size: 0.875rem;
+  padding: 1.5rem 0;
+}
+
+.error {
+  color: var(--color-error, #f87171);
+  font-size: 0.875rem;
+  text-align: center;
+  margin-bottom: 1rem;
+}
+
+@media (max-width: 480px) {
+  .grid {
+    grid-template-columns: 1fr;
+  }
+}

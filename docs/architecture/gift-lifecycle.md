@@ -18,6 +18,7 @@ The state machine is enforced at runtime by `src/server/services/gift-state-mach
    - [funded](#funded)
    - [locked](#locked)
    - [unlocked](#unlocked)
+   - [expired_pending_refund](#expired_pending_refund)
    - [claimed](#claimed)
    - [cancelled](#cancelled)
    - [expired](#expired)
@@ -26,6 +27,7 @@ The state machine is enforced at runtime by `src/server/services/gift-state-mach
 7. [Cron Job Responsibilities](#7-cron-job-responsibilities)
 8. [Failure Scenarios and Recovery](#8-failure-scenarios-and-recovery)
 9. [Reconciliation](#9-reconciliation)
+10. [Edge Cases](#10-edge-cases)
 
 ---
 
@@ -38,9 +40,10 @@ The state machine is enforced at runtime by `src/server/services/gift-state-mach
 | `funded`          | No        | System             | Payment confirmed, contract deployment pending    |
 | `locked`          | No        | Smart contract     | USDC locked in Soroban escrow until `unlockAt`    |
 | `unlocked`        | No        | System / Recipient | `unlockAt` has passed, claim available            |
+| `expired_pending_refund` | No | System (cron)     | Unclaimed after 365 days; late claims still allowed during grace period |
 | `claimed`         | **Yes**   | Recipient          | USDC transferred to recipient's Stellar wallet    |
 | `cancelled`       | **Yes**   | Sender / System    | Gift cancelled, refund issued if funded           |
-| `expired`         | **Yes**   | System (cron)      | Unclaimed after 365 days, USDC returned to sender |
+| `expired`         | **Yes**   | System (cron)      | Grace period ended unclaimed, USDC returned to sender |
 
 ---
 
@@ -54,23 +57,24 @@ stateDiagram-v2
     pending_payment --> funded: Paystack charge.success
     pending_payment --> cancelled: payment fails or sender cancels
     funded --> locked: escrow deployment succeeds
-    funded --> cancelled: escrow setup fails
+    funded --> cancelled: escrow deployment fails after retries
     locked --> unlocked: unlock cron sees unlockAt passed
     locked --> cancelled: sender cancels before unlock
     unlocked --> claimed: recipient claim succeeds
-    unlocked --> expired: daily expiry cron after 365 unclaimed days
-    unlocked --> cancelled: sender cancels
+    unlocked --> cancelled: sender cancels after unlock
+    unlocked --> expired_pending_refund: expiry cron, 365 days unclaimed
+    expired_pending_refund --> claimed: late claim during grace period
+    expired_pending_refund --> expired: grace period ends unclaimed, refund settled
     claimed --> [*]
     cancelled --> [*]
-    expired --> refunded: escrow refund succeeds
-    refunded --> [*]
+    expired --> [*]
     note right of funded: Persisted status for a paid gift before it is locked.
-    note right of refunded: Escrow outcome, not a persisted GiftStatus.
 ```
 
-`funded` is the persisted status corresponding to the paid stage. `refunded` is
-not a gift status in `GiftStatus`; the refund is a separate escrow operation
-that follows expiry.
+Every edge in this diagram is an entry in `TRANSITIONS` in
+`gift-state-machine.ts`. The refund that follows expiry is an escrow operation,
+not a `GiftStatus` value. The grace window is described in
+[§10](#10-edge-cases).
 
 ---
 
@@ -87,8 +91,10 @@ that follows expiry.
 | `locked`          | `unlocked`        | `unlockAt` timestamp passed  | `GET /api/v1/cron/unlock` (scheduler)         |
 | `locked`          | `cancelled`       | Sender cancels before unlock | `DELETE /api/v1/gifts/:id`                    |
 | `unlocked`        | `claimed`         | Recipient claims             | `POST /api/v1/gifts/:id/claim`                |
-| `unlocked`        | `expired`         | 365 days unclaimed           | `GET /api/v1/cron/expire` (scheduler)         |
 | `unlocked`        | `cancelled`       | Sender cancels after unlock  | `DELETE /api/v1/gifts/:id` (edge case)        |
+| `unlocked`        | `expired_pending_refund` | 365 days unclaimed    | `GET /api/v1/cron/expire` (scheduler)         |
+| `expired_pending_refund` | `claimed`  | Late claim in grace period   | `POST /api/v1/gifts/:id/claim`                |
+| `expired_pending_refund` | `expired`  | Grace period ends unclaimed  | `GET /api/v1/cron/expire` (scheduler)         |
 
 Any attempt to perform a transition not listed above is rejected by `assertValidTransition` with error code `GIFT_INVALID_STATE` (HTTP 409).
 
@@ -177,8 +183,24 @@ The recipient may now claim the gift. The surprise is revealed — the frontend 
 **Valid transitions:**
 
 - `claimed` — recipient submits a valid Stellar public key and the claim succeeds
-- `expired` — 365 days pass without a claim (cron job)
+- `expired_pending_refund` — 365 days pass without a claim (cron job)
 - `cancelled` — sender cancels (edge case; refund process triggered)
+
+---
+
+### `expired_pending_refund`
+
+**Owner:** System (cron job)  
+**Terminal:** No  
+**Database:** `status = 'expired_pending_refund'`, `contractId` present  
+**Contract:** Funds still held in contract; refund not yet submitted
+
+The gift was not claimed within 365 days. It is kept in a grace window so that a recipient who claims late is not rejected while the refund is pending. The code does not define the grace window's length; confirm the configured value before relying on a specific duration.
+
+**Valid transitions:**
+
+- `claimed` — a late claim succeeds during the grace window
+- `expired` — the grace window ends unclaimed and the refund settles
 
 ---
 
@@ -218,7 +240,7 @@ The refund behavior depends on how far the gift progressed:
 **Database:** `status = 'expired'`  
 **Contract:** Refund transaction submitted to return USDC to sender's Stellar address (or server account for NGN settlement)
 
-Applied by the daily expiry cron job to `unlocked` gifts that have not been claimed within 365 days of `unlockAt`. The sender receives a refund notification.
+Applied by the expiry cron job to `expired_pending_refund` gifts once the grace window has ended without a claim. The sender receives a refund notification.
 
 ---
 
@@ -295,7 +317,7 @@ Sender browser         Next.js API          Paystack         Stellar
 | Endpoint                        | Frequency       | Action                                                                                                                                                      |
 | ------------------------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /api/v1/cron/unlock`       | Every minute    | Query `locked` gifts where `unlockAt <= NOW()`. Advance status to `unlocked`. Send recipient notifications.                                                 |
-| `GET /api/v1/cron/expire`       | Daily           | Query `pending_payment` gifts older than 30 minutes. Move to `cancelled`. Query `unlocked` gifts older than 365 days. Move to `expired` and trigger refund. |
+| `GET /api/v1/cron/expire`       | Daily           | Query `pending_payment` gifts older than 30 minutes. Move to `cancelled`. Query `unlocked` gifts older than 365 days. Move to `expired_pending_refund`. Query `expired_pending_refund` gifts past the grace window. Move to `expired` and trigger refund. |
 | `GET /api/v1/cron/reconcile`    | Hourly          | Query `funded` gifts older than 5 minutes (contract deployment should be near-instant). Retry deployment or escalate.                                       |
 | `GET /api/v1/cron/index-events` | Every 5 minutes | Fetch new Soroban events from RPC and persist to `contract_events` table.                                                                                   |
 
@@ -346,6 +368,34 @@ It handles:
 - Any gift where the database status conflicts with the contract state
 
 Reconciliation results are logged with the `correlationId` of the cron run and can be viewed in the server logs or Sentry.
+
+---
+
+## 10. Edge Cases
+
+### Cancelled after funded
+
+A gift can be cancelled at `funded`, `locked`, or `unlocked`. Once `cancelled`, it is terminal: `GIFT_INVALID_STATE` (HTTP 409) rejects any later claim or status change.
+
+- **At `funded`:** only a failed escrow deployment cancels the gift (system path, not sender-initiated). No USDC is locked, so the refund is the Paystack refund.
+- **At `locked` or `unlocked`:** the sender's cancel calls `contract.cancel()`, which requires the sender's signature, and then issues the Paystack refund. A cancel that fails on-chain must not leave the database in `cancelled` while USDC is still in the contract. Check the contract state during reconciliation.
+- **Race with a claim:** if a claim and a cancel arrive together, the contract's `claimed` flag decides the outcome. A claim that already succeeded means the cancel must be rejected, not refunded. Reconciliation resolves any database state that disagrees with the contract.
+
+### Expired during grace period
+
+A gift in `expired_pending_refund` still accepts a valid claim. A late claim moves it to `claimed` and the refund is not sent. A gift that reaches `expired` cannot be claimed, because `expired` is terminal.
+
+- The expiry cron must not mark `expired` while a claim is in flight. Claims and the expiry cron should use the same status check.
+- The cron is idempotent, so running it twice during the grace window produces the same outcome.
+
+### Scheduler failure
+
+- **Unlock cron misses a run:** `locked` gifts stay `locked` past `unlockAt`. Claims are still blocked until the status advances. Re-run `GET /api/v1/cron/unlock` (see [§8](#8-failure-scenarios-and-recovery)).
+- **Expiry cron misses a run:** gifts stay in `unlocked` or `expired_pending_refund`. Nothing is refunded late in a harmful way, but the sender's refund is delayed. Re-run `GET /api/v1/cron/expire`.
+- **Reconcile cron fails:** `funded` gifts stay `funded` and are not refunded. Alert on `funded` older than 5 minutes (see [§8](#8-failure-scenarios-and-recovery)).
+- **Cron run overlaps with another:** the crons are idempotent, so overlapping runs are safe. They must not each issue a refund for the same gift; the refund call should be guarded by the status change.
+
+Operational steps for stuck gifts are in `docs/ops/runbook.md`.
 
 ---
 
