@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { serverConfig } from "@/server/config";
 import { updateGiftStatus } from "@/server/services/gift.service";
+import { createAuditLog } from "@/server/services/audit.service";
+import { dispatchNotification } from "@/server/services/notification.service";
 import { getRedisClient } from "@/lib/redis";
 import {
   startTimer,
@@ -56,11 +58,55 @@ export async function POST(req: NextRequest) {
   }
 
   try {
+    const giftId = event.data.metadata?.giftId;
+
     if (eventType === "charge.success") {
-      const giftId = event.data.metadata?.giftId;
       if (giftId) {
         await updateGiftStatus(giftId, "locked");
         recordStatusTransition(giftId, "pending_payment", "locked", "webhook:paystack");
+        await createAuditLog({
+          action: "payment.charge.success",
+          entityType: "gift",
+          entityId: giftId,
+          metadata: { provider: "paystack", reference, status: event.data.status },
+        });
+        await dispatchNotification({
+          type: "payment_succeeded",
+          giftId,
+          metadata: { provider: "paystack", reference },
+        });
+      }
+    } else if (eventType === "charge.failed") {
+      if (giftId) {
+        await updateGiftStatus(giftId, "payment_failed");
+        recordStatusTransition(giftId, "pending_payment", "payment_failed", "webhook:paystack");
+        await createAuditLog({
+          action: "payment.charge.failed",
+          entityType: "gift",
+          entityId: giftId,
+          metadata: { provider: "paystack", reference, status: event.data.status },
+        });
+        await dispatchNotification({
+          type: "payment_failed",
+          giftId,
+          metadata: { provider: "paystack", reference },
+        });
+      }
+    } else if (eventType === "refund.processed") {
+      if (giftId) {
+        await updateGiftStatus(giftId, "refunded");
+        recordStatusTransition(giftId, "locked", "refunded", "webhook:paystack");
+        await createAuditLog({
+          action: "payment.refund.processed",
+          entityType: "gift",
+          entityId: giftId,
+          metadata: { provider: "paystack", reference, status: event.data.status },
+        });
+        await dispatchNotification({
+          type: "payment_refunded",
+          giftId,
+          metadata: { provider: "paystack", reference },
+        });
       }
     }
 

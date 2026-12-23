@@ -14,6 +14,20 @@ This runbook provides procedures for handling common production incidents in Lum
 - **Logs Dashboard**: Grafana Explore (Loki) at `${GRAFANA_URL}/explore` — see [Log Aggregation](#log-aggregation)
 - **SLO Dashboard**: Grafana SLO overview (availability, p95 latency, payment success rate, error-budget burn rate) at `${GRAFANA_URL}/d/lumigift-slo` — see [SLO Dashboards](./slo-dashboards.md)
 
+## Escalation Contacts
+
+Scenario sections reference these roles. Fill in the named person and PagerDuty
+escalation policy before the H-3 sign-off; a `<...>` placeholder means it is not yet set.
+
+| Role               | Who to contact                          | When                                          | Channel                                  |
+| ------------------ | --------------------------------------- | --------------------------------------------- | ---------------------------------------- |
+| On-call engineer   | PagerDuty service `<lumigift-primary>`  | Any P0 or P1 alert, first responder           | PagerDuty page                           |
+| Engineering lead   | `<name / handle>`                       | Data restoration, code fixes, P1 escalation   | PagerDuty escalate, then Slack `#incidents` |
+| CTO                | `<name / handle>`                       | Widespread outage, revenue or payment impact, security incident | PagerDuty escalate, then Slack `#incidents` |
+| Security team      | `<name / handle>`                       | Suspected compromise, PII leak, key exposure  | Slack `#security` + PagerDuty            |
+| Paystack support   | Paystack dashboard support              | Paystack API or webhook outage                | Paystack dashboard                       |
+| Vercel support     | Vercel dashboard support                | Cron system or platform outage                | Vercel dashboard                         |
+
 ## Database Connection Failure
 
 ### Symptoms
@@ -53,7 +67,7 @@ This runbook provides procedures for handling common production incidents in Lum
 - If database unrecoverable: Escalate to engineering lead for data restoration
   (see [database-backup.md](./database-backup.md) for the backup/restore drill)
 - If widespread outage: Escalate to CTO for customer communication
-- Page the on-call engineer via PagerDuty per [On-Call & Escalation](#on-call--escalation)
+- Page the on-call engineer via PagerDuty per [Escalation Contacts](#escalation-contacts)
 
 ## Redis Outage
 
@@ -129,6 +143,40 @@ This runbook provides procedures for handling common production incidents in Lum
 
 - If network-wide outage: Monitor Stellar status page, no immediate action
 - If application-specific: Escalate to engineering team for code fixes
+
+### Stellar Horizon Outage
+
+Horizon serves account and transaction lookups used by refunds, escrow
+verification and the reconciliation job. Use this when Horizon specifically is
+down, not Soroban RPC.
+
+#### Symptoms
+
+- Gift status checks and refund verification time out or return `5xx`
+- Logs show `NetworkError` or `TimeoutError` against `horizon.stellar.org`
+- `/api/health?deep=1` reports the Stellar check as failing
+
+#### Diagnosis Steps
+
+1. Confirm the outage is upstream: `curl -sS -m 10 -o /dev/null -w "%{http_code}\n" https://horizon.stellar.org/`
+   (`200` = Horizon reachable; anything else = outage or network fault)
+2. Check https://status.stellar.org/ for an incident
+3. Confirm the app is using the configured Horizon URL (`STELLAR_HORIZON_URL`), not a stale value
+4. Check whether writes are also failing (Soroban RPC) — if so, treat as [Stellar Network Degradation](#stellar-network-degradation)
+
+#### Resolution Steps
+
+1. If Horizon is down upstream: no code change. Pause manual refunds and status-dependent
+   actions, and let the cron jobs retry. Do not hand-edit gift status from Horizon guesses.
+2. If a healthy alternative Horizon endpoint exists, point `STELLAR_HORIZON_URL` at it in the
+   Vercel environment and redeploy. Revert once the primary recovers.
+3. After recovery, re-run the reconciliation job manually (see [Cron Job Failures](#cron-job-failures), Payment Reconciliation)
+   and review any `cron.dead_letter` entries.
+
+#### Escalation
+
+- Upstream outage: monitor the status page; notify `#incidents` with the status link.
+- Our config or code at fault: engineering lead (see [Escalation Contacts](#escalation-contacts)).
 
 ## Paystack Webhook Failures
 
@@ -511,6 +559,127 @@ database. On every mismatch it:
 
 - If performance doesn't improve: Escalate to engineering team for deep analysis
 - If affecting revenue: Escalate to CTO
+
+## High Error Rate
+
+Fires as `LumigiftHighErrorRate` (`level = "error"` count > 10 in 5 minutes, see
+[Log Aggregation](#log-aggregation)) or when the canary gate in
+`deploy-canary.yml` breaches 1% 5xx over 15 minutes.
+
+### Symptoms
+
+- `LumigiftHighErrorRate` alert in PagerDuty / Slack `#incidents`
+- 5xx rate above 1% sustained over 5 minutes (SLO dashboard)
+- Sentry issue spike on a single route or error type
+
+### Diagnosis Steps
+
+1. Open the Grafana Explore Loki query and group errors by route and message:
+   `{service="lumigift"} | json | level = "error"`
+2. Check whether it started at a deploy: compare the alert start time with the latest
+   Vercel production deployment time.
+3. Identify the dependency: `ConnectionError` → [Database Connection Failure](#database-connection-failure);
+   `ECONNREFUSED` to Redis → [Redis Outage](#redis-outage); Paystack or Horizon errors →
+   their sections.
+4. Check Sentry for the top issue and its first-seen release.
+
+### Resolution Steps
+
+1. **Caused by a recent deploy**: roll back using [Manual Rollback Procedure](#blue-green--canary-deployment-and-rollback).
+   This is the fastest mitigation; do it before debugging.
+2. **Caused by a dependency**: follow that dependency's section. Do not redeploy the app to "fix" an upstream outage.
+3. **Caused by a bad config or secret**: check the variable named in the error, then see
+   [Secret Rotation](#secret-rotation) if a key was recently changed.
+4. Confirm recovery: error rate below 1% for 5 minutes in Grafana, and the alert auto-resolves.
+
+### Escalation
+
+- Not resolved in 30 minutes for P0 (payments or unlocks failing): CTO.
+- Any change to a dependency that affects money movement: CTO before any manual status correction.
+
+## Secret Rotation
+
+Covers rotating application secrets. Stellar server signing key and database
+credentials have dedicated, step-by-step procedures in
+[key-rotation.md](./key-rotation.md); do not improvise those.
+
+### Secrets and Where They Are Used
+
+| Secret                        | Used by                                | Rotation owner        |
+| ----------------------------- | -------------------------------------- | --------------------- |
+| `CRON_SECRET`                 | All `/api/v1/cron/*` routes            | Engineering lead      |
+| `PAYSTACK_SECRET_KEY`         | Payments, webhook signature checks     | Engineering lead      |
+| `STELLAR_SERVER_SECRET_KEY`   | Escrow transaction signing             | See key-rotation.md   |
+| DB credentials                | App connection pool                    | Automated, see key-rotation.md |
+
+### Routine Rotation (non-emergency)
+
+1. Generate the new value in the secrets manager (AWS Secrets Manager or Vault), not in a terminal history.
+2. For `CRON_SECRET` and `PAYSTACK_SECRET_KEY`, update the value in Vercel production
+   environment variables and redeploy. Update the same secret in the Paystack dashboard
+   or any external scheduler that calls the cron routes **before** the old value is removed.
+3. Verify: `curl -X GET "https://lumigift.app/api/v1/cron/reconcile" -H "Authorization: Bearer $CRON_SECRET"`
+   returns `200`; a `401` means a mismatch, so check the variable name and value.
+4. Revoke the old value and record the rotation in [key-rotation-log.md](./key-rotation-log.md).
+
+### Emergency Rotation (suspected compromise)
+
+1. Notify the security team immediately (see [Escalation Contacts](#escalation-contacts)).
+2. Rotate the affected secret now, using the same steps as above. Skip the overlap window.
+3. For `STELLAR_SERVER_SECRET_KEY`, follow the **Emergency Rotation** section in
+   [key-rotation.md](./key-rotation.md) (remove the old signer immediately).
+4. Review access logs for the period the secret may have been exposed, and rotate any
+   secret that was stored or logged alongside it.
+5. File an incident report.
+
+### Escalation
+
+- Routine rotation issues: engineering lead.
+- Any suspected compromise: security team and CTO immediately.
+
+## Failed Migration Rollback
+
+Migrations follow the expand → migrate → contract strategy in
+[blue-green-migrations.md](./blue-green-migrations.md). The rollback depends on
+which phase failed.
+
+### Symptoms
+
+- Deploy job for the migration fails, or the app returns 500s on queries touching
+  the changed table or column
+- Errors such as `column ... does not exist` or `relation ... does not exist`
+- Migration tool reports a partially applied migration
+
+### Diagnosis Steps
+
+1. Identify the migration and phase from the migration file name and its PR.
+2. Check whether the migration is partially applied in the production database:
+   `SELECT * FROM <migration-table> ORDER BY 1 DESC LIMIT 5;` (use the table your migration runner records)
+3. Check the app version: is the old app still serving traffic (canary / blue side)?
+4. Check the migration's rollback comment or `down` script (see blue-green-migrations.md).
+
+### Resolution Steps
+
+1. **Phase 1 (expand) failed or partially applied**:
+   - Run the rollback statement from the migration's rollback comment, for example
+     `ALTER TABLE gifts DROP COLUMN IF EXISTS new_col;`, only after confirming no
+     application version reads the new column.
+   - Roll the app back to the previous deployment if the new version depends on it.
+2. **Phase 2 (migrate/back-fill) failed**: stop the back-fill job, leave the expanded
+   schema in place (it is backward-compatible), and fix the back-fill query. Do not roll
+   back the schema.
+3. **Phase 3 (contract) caused errors**: a dropped column or table cannot be rolled back
+   with SQL. Restore the affected table from the latest backup per
+   [database-backup.md](./database-backup.md) (RTO < 1 hour). Phase 3 should only run after
+   Phase 2 has been stable for 24 hours, so check that first.
+4. **Locks or long-running migration**: cancel the statement
+   (`SELECT pg_cancel_backend(<pid>);`) only after confirming it is the migration and not a
+   user-facing query. Then re-run as a batched migration.
+
+### Escalation
+
+- Phase 3 data loss or restore needed: engineering lead, then CTO if gifts or payments are affected.
+- Any change to live money data: stop and escalate to CTO before running more SQL.
 
 ## Security Incident
 
@@ -914,20 +1083,28 @@ explicit human approval. The workflow lives in `.github/workflows/deploy-canary.
    - The previous (stable) deployment continues to serve the remaining 90%
      (the "blue" side of blue-green).
 
-2. **Monitoring window (15 minutes)**
-   - The canary is monitored for **15 minutes**.
-   - The gate metric is the **error rate** (5xx responses / total requests),
-     sourced from the `LumigiftHighErrorRate` alert and the Grafana/Loki
-     dashboards (see [Log Aggregation](#log-aggregation)).
+2. **Baseline capture (before any traffic shift)**
+   - The workflow reads the production error rate over the 10 minutes before
+     routing and stores it as the **baseline**. If Sentry cannot be read, no
+     traffic is routed.
 
-3. **Automatic rollback on error-rate breach**
-   - If the canary error rate **exceeds 1%** at any point during the 15-minute
-     window, the workflow **automatically rolls back**: traffic is shifted back
-     to the stable deployment and the canary is discarded. No approval is needed
-     for an automatic rollback.
+3. **Monitoring window (10 minutes)**
+   - The canary is monitored for **10 minutes**, polled every 2 minutes.
+   - The gate metric is the **error rate** (errored requests / total requests),
+     read from the Sentry Stats API by `scripts/canary-error-rate.sh`.
 
-4. **Promote to production (explicit approval)**
-   - If the canary stays below 1% error rate for the full window, the workflow
+4. **Automatic rollback on error-rate breach**
+   - If the error rate **exceeds baseline + 1 percentage point** at any poll,
+     the workflow **automatically rolls back**: traffic is shifted back to the
+     stable deployment (canary traffic set to 0%) and the canary is discarded.
+     A Slack alert is sent when `SLACK_WEBHOOK_URL` is set. No approval is needed.
+   - A Sentry read failure during monitoring counts as a breach (fail closed).
+   - A failed smoke test on the canary also triggers the same rollback.
+   - Detection happens within one poll (≤2 min) of the breach; the rollback job
+     then runs. Target: traffic restored within 5 minutes of the breach.
+
+5. **Promote to production (explicit approval)**
+   - If the canary stays at or below baseline + 1% for the full window, the workflow
      pauses at the `production` GitHub Environment, which requires **explicit
      approval** from a designated reviewer.
    - On approval, the canary is promoted to 100% of traffic (green becomes blue).
@@ -941,16 +1118,30 @@ explicit human approval. The workflow lives in `.github/workflows/deploy-canary.
 4. Only members of the required reviewers configured on the `production`
    environment (Settings → Environments → `production`) can approve.
 
-> **Do not approve** if the canary error rate is trending toward 1%, if there are
+> **Do not approve** if the canary error rate is trending toward baseline + 1%, if there are
 > open P0/P1 incidents, or outside the agreed release window.
 
 ### Triggering an Automatic Rollback
 
-The automatic rollback is built into `deploy-canary.yml` and fires without
-intervention when the error-rate gate fails. To force the same path manually
-(e.g. you spot a regression the metric missed), re-run the workflow's
-`rollback` job from the Actions UI, or cancel the run before promotion — the
-canary is discarded and traffic returns to the stable deployment.
+The automatic rollback is built into `deploy-canary.yml` (job
+`auto-rollback-canary`) and fires without intervention when the error-rate gate
+or the canary smoke tests fail. To stop a canary yourself (e.g. you spot a
+regression the metric missed), either cancel the run before promotion, or
+shift canary traffic back to 0% directly:
+
+```bash
+# Set the canary traffic split to 0% (stable serves 100%).
+# Uses the same secrets as deploy-canary.yml: VERCEL_TOKEN, VERCEL_ORG_ID, VERCEL_EDGE_CONFIG_ID.
+npm install -g vercel@latest
+vercel edge-config update "$VERCEL_EDGE_CONFIG_ID" \
+  --token "$VERCEL_TOKEN" \
+  --scope "$VERCEL_ORG_ID" \
+  --patch '[{"op":"upsert","key":"canaryTrafficPercent","value":0}]'
+```
+
+Verify the change took effect before closing the incident (see
+[Post-Rollback Verification](#post-rollback-verification)). If the canary run is
+still active, cancel it so promotion cannot resume.
 
 ### Manual Rollback Procedure
 
@@ -997,6 +1188,102 @@ After rolling back, confirm the system is healthy before closing the incident:
    [DB ↔ On-Chain Reconciliation Mismatch](#incident-db--on-chain-reconciliation-mismatch)).
 6. **Communicate**: post a resolution update in Slack `#incidents` and open a
    blameless post-mortem for any P0/P1.
+
+---
+
+## Staging vs Production Drift (Issue #673)
+
+The **Staging Environment Parity Check** (`.github/workflows/staging-parity.yml`)
+compares staging and production in three ways:
+
+| Check | Job | What is compared | Names/metadata only? |
+|---|---|---|---|
+| Staging keys | `env-parity` | Keys from `.env.example` the workflow can map, present in the `staging` environment | Yes (presence flags) |
+| Production keys | `env-parity-production` | Same mapped keys, present in the `production` environment, diffed against staging | Yes |
+| Schema | `schema-parity` | `public` schema column/type catalog; applied migration versions if both DBs have a `schema_migrations` table | Yes (no row data) |
+
+### Where results show up
+
+- **PR to `main`:** a comment titled "Staging ↔ Production …" is created or
+  updated on the PR, listing each missing or extra key and column by name.
+- **Job summary:** every run writes the same report to the Actions run summary.
+- **Slack:** sent when `SLACK_WEBHOOK_URL` is configured.
+
+### What blocks a merge
+
+- Drift on a **push to `main`**, or on a **same-repo PR to `main`**, fails the
+  `Parity Gate` job.
+- Drift on `develop`, on the weekly schedule, or via the `staging.yml` call is
+  reported but does not fail anything. This is deliberate, so a staging deploy
+  is never blocked by drift.
+- Fork PRs and Dependabot PRs cannot read environment secrets. Their results are
+  reported but never fail the gate.
+- **Required setup:** the gate only blocks a merge if `Parity Gate` is a required
+  status check on `main` (Settings → Branches → branch protection → Require status
+  checks). Without that, a failing gate is only a red X.
+
+### Resolving common drift scenarios
+
+Check the PR comment or job summary first. It names the exact keys and columns.
+
+**1. Key missing from staging (`env-parity` fails)**
+- Add it to the `staging` environment: `gh secret set <NAME> --env staging`
+  (or `gh variable set <NAME> --env staging` for non-secret values such as
+  `STAGING_APP_URL`).
+- Re-run the workflow. Do not copy production secret values into staging.
+
+**2. Key missing from production (`env-parity-production` fails with "defined in staging but MISSING from production")**
+- Generate a new value for production and set it: `gh secret set <NAME> --env production`.
+  Follow [Production Secret Management](./production-secret-management.md).
+- Never copy the staging secret value into production. Staging and production
+  secrets should differ.
+
+**3. Key defined in production but not in staging**
+- Usually a production-only setting that was added by hand. Either add it to
+  staging, or, if it is intentionally production-only, record that decision in
+  `.env.example` and in the mapping.
+
+**4. Key shows as a warning, not a failure ("no staging presence mapping")**
+- The check cannot see GitHub secret/var names it has not been told about. Add
+  the key to the `presence_for` case and to the `HAS_*` env block in **both**
+  `env-parity` and `env-parity-production`, keeping the `MAPPED_KEYS` list in sync.
+
+**5. Schema structure differs (column defined in one database only)**
+- Find the migration that adds or removes the column in `migrations/`. The repo
+  applies these by hand (see [ADR 0004](../adr/0004-database-postgresql.md)).
+- If the migration is missing from one database, apply it there. Staging first,
+  then production, using the same `psql "$DATABASE_URL" -f migrations/<file>.sql`
+  form as `docs/local-dev-setup.md`. Run `bash scripts/lint-migrations.sh` first.
+- If production has a column no migration file creates (a manual hotfix), do not
+  drop it. Add a migration file that reproduces the current state, then record it.
+
+**6. "Migration-version check not run" (informational)**
+- The repo has no migration tracking table, so only the schema structure is
+  compared. To turn on version comparison, create the tracking table once in each
+  database, then record each migration as it is applied:
+
+  ```sql
+  CREATE TABLE IF NOT EXISTS schema_migrations (
+    version    text PRIMARY KEY,
+    applied_at timestamptz NOT NULL DEFAULT now()
+  );
+  INSERT INTO schema_migrations (version) VALUES ('0011_account_deletion_grace_period')
+    ON CONFLICT DO NOTHING;
+  ```
+
+  Backfill the rows for migrations already applied to each database before the
+  first run. Otherwise the check will report every old migration as drift.
+
+**7. "Could not read" or "Skipped" in the schema report**
+- `STAGING_DATABASE_URL` or `PRODUCTION_DATABASE_URL` is missing from the
+  `staging` environment, or `psql` failed. Open the job log: it shows the `psql`
+  exit codes. The GitHub runner must be able to reach both databases.
+
+**8. Production environment waits for approval on every PR to `main`**
+- The `env-parity-production` job uses the `production` environment. If that
+  environment has required reviewers, each run waits for approval, and the gate
+  cannot finish. Either remove required reviewers from that environment, or
+  accept that PRs to `main` need an approval. Do not remove the check.
 
 ---
 

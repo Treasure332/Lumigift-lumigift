@@ -1,0 +1,49 @@
+.loading {
+  text-align: center;
+  color: var(--color-text-muted, #9898b0);
+  font-size: 1rem;
+  margin-top: 2rem;
+}
+
+.errorBox {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1rem;
+  background: var(--color-bg-elevated, #16161f);
+  border: 1px solid var(--color-border, #2a2a3a);
+  border-radius: 16px;
+  padding: 2.5rem 2rem;
+  text-align: center;
+}
+
+.errorIcon {
+  font-size: 3rem;
+  line-height: 1;
+}
+
+.errorTitle {
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: var(--color-text-primary, #f0f0f5);
+  margin: 0;
+}
+
+.errorMessage {
+  font-size: 0.9375rem;
+  color: var(--color-text-secondary, #c0c0d0);
+  line-height: 1.6;
+  margin: 0;
+  max-width: 36ch;
+}
+
+.supportLink {
+  font-size: 0.875rem;
+  color: var(--color-brand-primary, #6c3bff);
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.supportLink:hover {
+  text-decoration: underline;
+}

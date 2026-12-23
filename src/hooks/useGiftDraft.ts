@@ -12,11 +12,23 @@
  *
  * The hook returns `{ draft, readDraft, saveDraft, clearDraft }`. `draft` is
  * reactive: it updates whenever localStorage changes (e.g. from another tab).
+ *
+ * Writes are debounced (500 ms) so rapid typing does not hammer localStorage.
+ * `clearDraft` removes the persisted draft immediately (used on successful
+ * submission or explicit discard).
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 const STORAGE_KEY = "lumigift_gift_draft_v1";
+const WRITE_DEBOUNCE_MS = 500;
+
+/**
+ * Fields that must never be persisted in plain text. They are stripped before
+ * the draft is written to localStorage (and on read, in case an older version
+ * of the app stored them).
+ */
+const SENSITIVE_FIELDS = ["recipientPhone", "phone", "otp", "paymentSecret"] as const;
 
 /**
  * Only safe, non-sensitive fields are persisted.
@@ -36,13 +48,22 @@ export interface GiftDraft {
   paymentProvider?: "paystack" | "stripe";
 }
 
+/** Returns a copy of the draft with sensitive fields removed. */
+function sanitizeDraft(draft: GiftDraft): GiftDraft {
+  const copy: Record<string, unknown> = { ...draft };
+  for (const field of SENSITIVE_FIELDS) {
+    delete copy[field];
+  }
+  return copy as GiftDraft;
+}
+
 function safeParse(raw: string | null): GiftDraft | null {
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw);
     // Basic shape guard — must have a numeric step
     if (typeof parsed?.step !== "number") return null;
-    return parsed as GiftDraft;
+    return sanitizeDraft(parsed as GiftDraft);
   } catch {
     return null;
   }
@@ -56,12 +77,27 @@ function draftEqual(a: GiftDraft | null, b: GiftDraft | null): boolean {
 }
 
 export function useGiftDraft() {
-  const [draft, setDraft] = useState<GiftDraft | null>(null);
+  // Hydrate synchronously on first render so a refresh restores the draft
+  // without an extra render/flash of empty state.
+  const [draft, setDraft] = useState<GiftDraft | null>(() => {
+    if (typeof window === "undefined") return null;
+    try {
+      return safeParse(localStorage.getItem(STORAGE_KEY));
+    } catch {
+      return null;
+    }
+  });
 
-  // Initialise from localStorage on mount so a refresh restores the draft.
+  const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Cancel any pending debounced write on unmount.
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    setDraft(safeParse(localStorage.getItem(STORAGE_KEY)));
+    return () => {
+      if (debounceTimer.current !== null) {
+        clearTimeout(debounceTimer.current);
+        debounceTimer.current = null;
+      }
+    };
   }, []);
 
   // Sync draft state across tabs: when another tab writes to localStorage the
@@ -85,18 +121,37 @@ export function useGiftDraft() {
   const readDraft = useCallback((): GiftDraft | null => draft, [draft]);
 
   const saveDraft = useCallback((nextDraft: GiftDraft) => {
+    const sanitized = sanitizeDraft(nextDraft);
+    setDraft(sanitized);
     if (typeof window === "undefined") return;
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(nextDraft));
-      setDraft(nextDraft);
-    } catch {
-      // Quota exceeded or private-browsing restriction — fail silently
+
+    // Debounce the localStorage write so rapid field changes coalesce.
+    if (debounceTimer.current !== null) {
+      clearTimeout(debounceTimer.current);
     }
+    debounceTimer.current = setTimeout(() => {
+      debounceTimer.current = null;
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(sanitized));
+      } catch {
+        // Quota exceeded or private-browsing restriction — fail silently
+      }
+    }, WRITE_DEBOUNCE_MS);
   }, []);
 
   const clearDraft = useCallback(() => {
-    if (typeof window === "undefined") return;
-    localStorage.removeItem(STORAGE_KEY);
+    // Cancel any pending write so it cannot resurrect the cleared draft.
+    if (debounceTimer.current !== null) {
+      clearTimeout(debounceTimer.current);
+      debounceTimer.current = null;
+    }
+    if (typeof window !== "undefined") {
+      try {
+        localStorage.removeItem(STORAGE_KEY);
+      } catch {
+        // Storage unavailable — nothing to clear
+      }
+    }
     setDraft(null);
   }, []);
 
