@@ -65,7 +65,12 @@ services:
       dockerfile: Dockerfile
       target: runner
     restart: unless-stopped
-    user: "1001:1001"
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      # Only paths the Next.js standalone server writes to at runtime
+      - /tmp
+      - /app/.next/cache
     security_opt:
       - no-new-privileges:true
     cap_drop:

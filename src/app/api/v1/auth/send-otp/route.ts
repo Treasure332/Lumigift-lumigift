@@ -3,6 +3,7 @@ import { sendOtp } from "@/lib/sms";
 import { withErrorHandler, withCsrf } from "@/server/middleware";
 import { RedisUnavailableError, withRedis } from "@/lib/redis";
 import { normalizePhone } from "@/lib/phone";
+import { validateBody, sendOtpSchema } from "@/server/validation";
 import type { ApiResponse } from "@/types";
 
 // Uniform success message — never reveal whether the number is registered.
@@ -30,8 +31,14 @@ export const POST = withErrorHandler(
     // per-phone limit is trivially bypassed by varying formatting
     // (+234..., 0..., with spaces/dashes) for the same underlying number.
     const phone = normalizePhone(rawPhone);
+    if (!phone) {
+      return NextResponse.json<ApiResponse<never>>(
+        { success: false, error: "Invalid phone number. Please provide a valid Nigerian number." },
+        { status: 400 }
+      );
+    }
 
-      const ip = req.headers.get("x-forwarded-for")?.split(",")[0].trim() ?? "unknown";
+    const ip = req.headers.get("x-forwarded-for")?.split(",")[0].trim() ?? "unknown";
 
     try {
       // Per-phone: 3 requests per 10 minutes
@@ -67,11 +74,10 @@ export const POST = withErrorHandler(
       throw err;
     }
 
-      // Always return the same body regardless of whether the number is registered.
-      return NextResponse.json<ApiResponse<{ message: string }>>({
-        success: true,
-        data: OTP_RESPONSE,
-      });
-    })
-  )
+    // Always return the same body regardless of whether the number is registered.
+    return NextResponse.json<ApiResponse<{ message: string }>>({
+      success: true,
+      data: OTP_RESPONSE,
+    });
+  })
 );

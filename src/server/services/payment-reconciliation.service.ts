@@ -47,6 +47,13 @@ const RUN_LOCK_TTL_SECONDS = 120; // 2 minutes
 /** Redis key for the distributed run lock. */
 const RUN_LOCK_KEY = "reconcile:run-lock";
 
+/**
+ * Only inspect gifts that have been in `pending_payment` for at least this
+ * many milliseconds (30 minutes).  Fresh gifts are still awaiting the normal
+ * Paystack webhook and should not be reconciled yet.
+ */
+const STALENESS_THRESHOLD_MS = 30 * 60 * 1000;
+
 // ─── Result types ─────────────────────────────────────────────────────────────
 
 export interface ReconcileResult {
@@ -123,7 +130,13 @@ export async function reconcilePendingPayments(): Promise<ReconcileResult> {
   }
 
   try {
-    const pendingGifts = await getGiftsByStatus("pending_payment");
+    const allPending = await getGiftsByStatus("pending_payment");
+
+    // Only reconcile gifts that have been stuck for at least 30 minutes.
+    // Newer gifts are still waiting for the normal Paystack webhook.
+    const staleThreshold = new Date(Date.now() - STALENESS_THRESHOLD_MS);
+    const pendingGifts = allPending.filter((g) => g.createdAt <= staleThreshold);
+
     result.inspected = pendingGifts.length;
 
     log.info({ inspected: result.inspected }, "[reconcile] Starting reconciliation run");
@@ -187,10 +200,10 @@ async function reconcileOneGift(
   );
 
   if (payment.status === "success") {
-    // Advance the gift — idempotent so safe to call even if already locked
-    const updated = await updateGiftStatusIdempotent(gift.id, "locked");
-    if (updated?.status === "locked") {
-      log.info({ giftId: gift.id }, "[reconcile] Gift recovered → locked");
+    // Advance: pending_payment → funded (the valid state-machine transition)
+    const updated = await updateGiftStatusIdempotent(gift.id, "funded");
+    if (updated?.status === "funded") {
+      log.info({ giftId: gift.id }, "[reconcile] Gift recovered → funded");
       result.recovered++;
       // Clear retry counter on successful recovery
       await redis.del(retryKey);
@@ -235,11 +248,16 @@ async function reconcileOneGift(
       });
     }
   } else if (payment.status === "failed") {
-    // Payment definitively failed — leave in pending_payment for sender to retry
-    log.info({ giftId: gift.id }, "[reconcile] Payment failed — leaving in pending_payment");
+    // Payment definitively confirmed failed — cancel the gift and notify sender
+    log.info({ giftId: gift.id }, "[reconcile] Payment confirmed failed — cancelling gift");
+    await cancelGift(gift.id);
     result.failed++;
-    // Increment retry counter so repeated failures eventually dead-letter
-    await incrementRetryCounter(redis, retryKey, retries);
+    // Clear the retry counter — no further retries needed once confirmed failed
+    await redis.del(retryKey);
+    log.info(
+      { giftId: gift.id, senderId: gift.senderId },
+      "[reconcile] Gift cancelled — sender should be notified via downstream webhook/event"
+    );
   } else {
     // Still pending at Paystack — increment counter and check again next run
     result.pending++;

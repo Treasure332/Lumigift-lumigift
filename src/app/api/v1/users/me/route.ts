@@ -1,10 +1,10 @@
 /**
  * GET  /api/v1/users/me — returns the current user's profile and notification preferences.
- * DELETE /api/v1/users/me — account deletion request: schedules a 30-day grace
- *   period instead of deleting immediately (Issue #516).
+ * DELETE /api/v1/users/me — re-authenticated account deletion request.
  *
  * Issue #281: /profile page data source (GET)
- * Issue #516: Account deletion with 30-day grace period (DELETE)
+ * Account erasure is immediate after OTP verification; pending gifts are
+ * cancelled/refunded before personal data is anonymised.
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -12,9 +12,10 @@ import { getServerSession } from "next-auth";
 import { z } from "zod";
 import pool from "@/lib/db";
 import { authOptions } from "@/lib/auth";
+import { clearSessionCookie } from "@/lib/auth-cookies";
 import { withErrorHandler, withCsrf } from "@/server/middleware";
 import { getPreferences } from "@/server/services/notification-preferences.service";
-import { scheduleAccountDeletion } from "@/server/services/privacy.service";
+import { deleteUserData } from "@/server/services/privacy.service";
 import { AppError } from "@/server/errors";
 import type { ApiResponse } from "@/types";
 
@@ -127,11 +128,8 @@ export const DELETE = withErrorHandler(
 
     const { confirmOtp } = parsed.data;
 
-    // ── Schedule deletion with a 30-day grace period (Issue #516) ─────────
-    // scheduleAccountDeletion re-verifies the OTP, rejects while active
-    // gifts are in flight, and emails/SMSes a reactivation link.
     try {
-      const { scheduledDeletionAt } = await scheduleAccountDeletion(
+      const { cancelledGifts } = await deleteUserData(
         {
           userId,
           phone,
@@ -141,10 +139,12 @@ export const DELETE = withErrorHandler(
         confirmOtp
       );
 
-      return NextResponse.json<ApiResponse<{ scheduledDeletionAt: string }>>({
+      const response = NextResponse.json<ApiResponse<{ deleted: true; cancelledGifts: number }>>({
         success: true,
-        data: { scheduledDeletionAt },
+        data: { deleted: true, cancelledGifts },
       });
+      clearSessionCookie(response);
+      return response;
     } catch (err) {
       if (err instanceof AppError) {
         return NextResponse.json<ApiResponse<never>>(

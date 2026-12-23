@@ -69,11 +69,30 @@ function buildConnectionString(
   return `postgres://${user}:${pass}@${host}:${port}/${dbname}`;
 }
 
+/**
+ * Resolves the pool size limits, preferring the DATABASE_POOL_MAX /
+ * DATABASE_POOL_MIN environment variables (issue #650) and falling back to
+ * the values from serverConfig. Invalid or non-positive values are ignored.
+ */
+function resolvePoolLimits(): { min: number; max: number } {
+  const parse = (raw: string | undefined): number | undefined => {
+    if (raw === undefined || raw.trim() === "") return undefined;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
+  };
+  const envMax = parse(process.env.DATABASE_POOL_MAX);
+  const envMin = parse(process.env.DATABASE_POOL_MIN);
+  const max = envMax ?? serverConfig.database.poolMax;
+  const min = envMin ?? serverConfig.database.poolMin;
+  return { min: Math.min(min, max), max };
+}
+
 function poolConfig(connectionString: string): PoolConfig {
+  const { min, max } = resolvePoolLimits();
   return {
     connectionString,
-    min: serverConfig.database.poolMin,
-    max: serverConfig.database.poolMax,
+    min,
+    max,
     idleTimeoutMillis: serverConfig.database.idleTimeoutMs,
     connectionTimeoutMillis: serverConfig.database.connectionTimeoutMs,
   };
@@ -235,15 +254,47 @@ export interface PoolMetrics {
 }
 
 export function getPoolMetrics(): PoolMetrics {
+  const { min, max } = resolvePoolLimits();
   return {
     total: activePool.totalCount,
     idle: activePool.idleCount,
     waiting: activePool.waitingCount,
-    min: serverConfig.database.poolMin,
-    max: serverConfig.database.poolMax,
+    min,
+    max,
     idleTimeoutMs: serverConfig.database.idleTimeoutMs,
     connectionTimeoutMs: serverConfig.database.connectionTimeoutMs,
   };
+}
+
+/**
+ * Snapshot of the live pool gauges for metrics export (issue #650).
+ * `readPool` is only reported separately when it is backed by its own pool.
+ */
+export interface PoolGaugeSnapshot {
+  pool: "primary" | "read_replica";
+  totalCount: number;
+  idleCount: number;
+  waitingCount: number;
+}
+
+export function collectPoolGauges(): PoolGaugeSnapshot[] {
+  const snapshots: PoolGaugeSnapshot[] = [
+    {
+      pool: "primary",
+      totalCount: activePool.totalCount,
+      idleCount: activePool.idleCount,
+      waitingCount: activePool.waitingCount,
+    },
+  ];
+  if (activeReadPool !== activePool) {
+    snapshots.push({
+      pool: "read_replica",
+      totalCount: activeReadPool.totalCount,
+      idleCount: activeReadPool.idleCount,
+      waitingCount: activeReadPool.waitingCount,
+    });
+  }
+  return snapshots;
 }
 
 /**

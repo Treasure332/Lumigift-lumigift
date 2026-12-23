@@ -24,6 +24,7 @@
 import * as Sentry from "@sentry/nextjs";
 import { logger } from "@/lib/logger";
 import { getRedisClient } from "@/lib/redis";
+import { getPoolMetrics } from "@/lib/db";
 
 // ── SLO definitions ───────────────────────────────────────────────────────────
 
@@ -37,14 +38,30 @@ export const SLO = {
   availability: { target: 0.999, window: "30d" },
   /** Latency: p95 request duration must stay at or below this (ms). */
   latencyP95Ms: { target: 500, window: "30d" },
+  /** Latency: p99 request duration must stay below this (ms). */
+  latencyP99Ms: { target: 2000, window: "30d" },
   /** Payment success rate: successful payments / attempted payments. */
   paymentSuccessRate: { target: 0.995, window: "30d" },
+  /** Gift creation success rate: successful gift creations / attempts. */
+  giftCreationSuccessRate: { target: 0.995, window: "30d" },
+  /** Gift claim success rate: successful claims / attempts. */
+  claimSuccessRate: { target: 0.99, window: "30d" },
 } as const;
 
-/** Burn-rate threshold that triggers the error-budget alert. */
-export const SLO_BURN_RATE_ALERT_THRESHOLD = 2;
-/** Window over which the burn rate is evaluated for alerting. */
-export const SLO_BURN_RATE_ALERT_WINDOW = "1h";
+/** Monthly error budget window in hours (30 days). */
+export const SLO_BUDGET_WINDOW_HOURS = 30 * 24;
+
+/**
+ * Burn-rate alert thresholds. A window alerts when it consumes more than
+ * `budgetFraction` of the monthly error budget:
+ *   burnRate = budgetFraction * SLO_BUDGET_WINDOW_HOURS / windowHours
+ *   1h, 2%: 0.02 * 720 / 1 = 14.4
+ *   6h, 5%: 0.05 * 720 / 6 = 6
+ */
+export const SLO_BURN_RATE_ALERTS = {
+  "1h": { budgetFraction: 0.02, windowHours: 1, threshold: 14.4 },
+  "6h": { budgetFraction: 0.05, windowHours: 6, threshold: 6 },
+} as const;
 
 // ── Timer ─────────────────────────────────────────────────────────────────────
 
@@ -409,4 +426,146 @@ export function recordTtlKeeperRun(
       );
     });
   }
+}
+
+// ── Database connection pool metrics ──────────────────────────────────────────
+
+/**
+ * Prometheus gauge names for the PostgreSQL connection pool. These are
+ * exported as gauges so dashboards and alert rules can track pool saturation.
+ */
+export const DB_POOL_METRICS = {
+  totalCount: "db_pool_total_count",
+  idleCount: "db_pool_idle_count",
+  waitingCount: "db_pool_waiting_count",
+} as const;
+
+/** Number of waiting clients above which the pool is considered saturated. */
+export const DB_POOL_WAITING_ALERT_THRESHOLD = 5;
+/** How long waitingCount must stay above the threshold before alerting. */
+export const DB_POOL_WAITING_ALERT_DURATION = "30s";
+
+/**
+ * Alert rule definition for pool exhaustion. Mirrors the Prometheus rule
+ * shipped in the observability config so the threshold lives in one place.
+ */
+export const DB_POOL_ALERT_RULE = {
+  name: "DatabaseConnectionPoolExhausted",
+  expr: `${DB_POOL_METRICS.waitingCount} > ${DB_POOL_WAITING_ALERT_THRESHOLD}`,
+  for: DB_POOL_WAITING_ALERT_DURATION,
+  severity: "warning",
+  summary: "PostgreSQL connection pool is saturated",
+  description:
+    "More than 5 clients have been waiting for a pooled connection for over 30 seconds.",
+} as const;
+
+/** Latest gauge values, exposed for Prometheus scrapes and tests. */
+export interface DbPoolGaugeSnapshot {
+  totalCount: number;
+  idleCount: number;
+  waitingCount: number;
+}
+
+let lastDbPoolSnapshot: DbPoolGaugeSnapshot = {
+  totalCount: 0,
+  idleCount: 0,
+  waitingCount: 0,
+};
+
+/**
+ * Reads the current pool stats and updates the gauges. Emits a structured
+ * log line (and a Sentry warning when the pool is saturated) so the values
+ * reach the observability stack even without a Prometheus scrape endpoint.
+ */
+export function collectDbPoolMetrics(): DbPoolGaugeSnapshot {
+  const stats = getPoolMetrics();
+  lastDbPoolSnapshot = {
+    totalCount: stats.totalCount,
+    idleCount: stats.idleCount,
+    waitingCount: stats.waitingCount,
+  };
+
+  logger.info(
+    {
+      metric: "db.pool",
+      [DB_POOL_METRICS.totalCount]: lastDbPoolSnapshot.totalCount,
+      [DB_POOL_METRICS.idleCount]: lastDbPoolSnapshot.idleCount,
+      [DB_POOL_METRICS.waitingCount]: lastDbPoolSnapshot.waitingCount,
+    },
+    "[db] pool stats"
+  );
+
+  if (lastDbPoolSnapshot.waitingCount > DB_POOL_WAITING_ALERT_THRESHOLD) {
+    logger.warn(
+      {
+        metric: "db.pool.alert",
+        rule: DB_POOL_ALERT_RULE.name,
+        waitingCount: lastDbPoolSnapshot.waitingCount,
+        threshold: DB_POOL_WAITING_ALERT_THRESHOLD,
+      },
+      "[db] connection pool saturated"
+    );
+  }
+
+  return lastDbPoolSnapshot;
+}
+
+/** Returns the most recently collected pool gauge values. */
+export function getDbPoolGaugeSnapshot(): DbPoolGaugeSnapshot {
+  return lastDbPoolSnapshot;
+}
+
+let dbPoolCollectorTimer: ReturnType<typeof setInterval> | null = null;
+
+/**
+ * Starts a periodic collector that refreshes the pool gauges. Safe to call
+ * multiple times; only one interval is ever active.
+ *
+ * @param intervalMs - Collection interval in milliseconds (default 10s).
+ */
+export function startDbPoolMetricsCollector(intervalMs = 10_000): void {
+  if (dbPoolCollectorTimer) return;
+  collectDbPoolMetrics();
+  dbPoolCollectorTimer = setInterval(collectDbPoolMetrics, intervalMs);
+  // Do not keep the process alive solely for metrics collection.
+  if (typeof dbPoolCollectorTimer.unref === "function") {
+    dbPoolCollectorTimer.unref();
+  }
+}
+
+/** Stops the periodic pool metrics collector, if running. */
+export function stopDbPoolMetricsCollector(): void {
+  if (!dbPoolCollectorTimer) return;
+  clearInterval(dbPoolCollectorTimer);
+  dbPoolCollectorTimer = null;
+}
+
+// ── Redis availability metrics ────────────────────────────────────────────────
+
+/** Prometheus counter name incremented whenever a Redis fallback is used. */
+export const REDIS_UNAVAILABLE_METRIC = "REDIS_UNAVAILABLE";
+
+let redisUnavailableCount = 0;
+
+/**
+ * Increments the REDIS_UNAVAILABLE counter. Called by the Redis circuit
+ * breaker each time a call falls back to an in-memory or DB path.
+ *
+ * @param operation - The operation that fell back, e.g. "rate_limit".
+ */
+export function recordRedisUnavailable(operation: string): void {
+  redisUnavailableCount += 1;
+  logger.warn(
+    {
+      metric: REDIS_UNAVAILABLE_METRIC,
+      operation,
+      count: redisUnavailableCount,
+    },
+    "[redis] unavailable — using fallback"
+  );
+}
+
+/** Returns the current value of the REDIS_UNAVAILABLE counter. */
+export function getRedisUnavailableCount(): number {
+  return redisUnavailableCount;
 }
