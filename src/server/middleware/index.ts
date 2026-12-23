@@ -5,7 +5,11 @@ import * as Sentry from "@sentry/nextjs";
 import { authOptions } from "@/lib/auth";
 import { ApiError } from "@/types";
 import { requestLogger, getCorrelationId } from "@/lib/logger";
-import { mapError } from "@/server/errors";
+import {
+  ERROR_CODES,
+  QUERY_TIMEOUT_RETRY_AFTER_SECONDS,
+  mapError,
+} from "@/server/errors";
 
 // Re-export error primitives so route handlers can import from one place
 export { AppError } from "@/server/errors";
@@ -114,6 +118,9 @@ export function withErrorHandler(handler: Handler): Handler {
             : {}),
         }
       );
+      if (mapped.code === ERROR_CODES.QUERY_TIMEOUT) {
+        res.headers.set("Retry-After", String(QUERY_TIMEOUT_RETRY_AFTER_SECONDS));
+      }
       attachRequestHeaders(res, requestId);
       return res;
     }
