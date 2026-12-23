@@ -101,7 +101,7 @@ ol {
 .skip-link {
   position: absolute;
   top: -100%;
-  left: var(--space-4);
+  inset-inline-start: var(--space-4);
   z-index: 9999;
   padding: var(--space-2) var(--space-4);
   background-color: var(--color-brand-primary);
@@ -243,7 +243,8 @@ body {
 
   body:has(.print-receipt) .print-receipt {
     position: absolute;
-    inset: 0 0 auto 0;
+    inset-block: 0 auto;
+    inset-inline: 0;
   }
 
   a[href^="http"]::after {

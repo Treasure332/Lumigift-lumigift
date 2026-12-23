@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useMemo } from 'react';
+import { Fragment, useCallback, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 
@@ -19,6 +19,25 @@ interface AdminGiftsResponse {
   nextCursor?: string | null;
   prevCursor?: string | null;
   total?: number | null;
+}
+
+export interface AdminAuditLogEntry {
+  id: string;
+  actor?: string | null;
+  action?: string | null;
+  resourceType?: string | null;
+  resourceId?: string | null;
+  metadata?: Record<string, unknown> | null;
+  createdAt?: string | null;
+  [key: string]: unknown;
+}
+
+interface AdminAuditLogsResponse {
+  logs?: AdminAuditLogEntry[];
+  auditLogs?: AdminAuditLogEntry[];
+  data?: AdminAuditLogEntry[];
+  items?: AdminAuditLogEntry[];
+  nextCursor?: string | null;
 }
 
 const DEFAULT_PAGE_SIZE = 25;
@@ -69,6 +88,34 @@ async function fetchAdminGifts(params: {
   };
 }
 
+async function fetchGiftAuditLogs(giftId: string): Promise<AdminAuditLogEntry[]> {
+  const search = new URLSearchParams();
+  search.set('giftId', giftId);
+  search.set('limit', '50');
+
+  const res = await fetch(`/api/v1/admin/audit-logs?${search.toString()}`, {
+    headers: { Accept: 'application/json' },
+    credentials: 'same-origin',
+  });
+
+  if (!res.ok) {
+    throw new Error(`Failed to load audit trail (${res.status})`);
+  }
+
+  const data = (await res.json()) as AdminAuditLogsResponse;
+
+  return data.logs ?? data.auditLogs ?? data.data ?? data.items ?? [];
+}
+
+function formatMetadata(metadata: Record<string, unknown> | null | undefined): string {
+  if (!metadata || Object.keys(metadata).length === 0) return '—';
+  try {
+    return JSON.stringify(metadata);
+  } catch {
+    return String(metadata);
+  }
+}
+
 function formatAmount(amount: number | string | null | undefined, currency?: string | null): string {
   if (amount === null || amount === undefined || amount === '') return '—';
   const numeric = typeof amount === 'string' ? Number(amount) : amount;
@@ -105,13 +152,104 @@ function GiftRowSkeleton() {
       <td className="px-4 py-3">
         <div className="h-4 w-1/2 rounded bg-gray-200" />
       </td>
+      <td className="px-4 py-3">
+        <div className="h-4 w-1/4 rounded bg-gray-200" />
+      </td>
     </tr>
+  );
+}
+
+function GiftAuditTrail({ giftId }: { giftId: string }) {
+  const { data, isLoading, isError, error, refetch } = useQuery({
+    queryKey: ['admin-gift-audit-logs', giftId],
+    queryFn: () => fetchGiftAuditLogs(giftId),
+    staleTime: 30_000,
+  });
+
+  const entries = data ?? [];
+
+  if (isLoading) {
+    return (
+      <div role="status" className="px-4 py-3 text-sm text-gray-500">
+        Loading audit trail…
+      </div>
+    );
+  }
+
+  if (isError) {
+    return (
+      <div
+        role="alert"
+        className="flex items-center justify-between gap-3 px-4 py-3 text-sm text-red-700"
+      >
+        <span>
+          {error instanceof Error ? error.message : 'Failed to load audit trail.'}
+        </span>
+        <button
+          type="button"
+          className="rounded border border-red-300 px-3 py-1 font-medium hover:bg-red-100"
+          onClick={() => refetch()}
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
+
+  if (entries.length === 0) {
+    return <div className="px-4 py-3 text-sm text-gray-500">No audit entries for this gift.</div>;
+  }
+
+  return (
+    <div className="overflow-x-auto px-4 py-3">
+      <table className="min-w-full divide-y divide-gray-200 text-xs">
+        <thead>
+          <tr>
+            <th scope="col" className="py-2 pr-4 text-left font-medium text-gray-600">
+              Timestamp
+            </th>
+            <th scope="col" className="py-2 pr-4 text-left font-medium text-gray-600">
+              Actor
+            </th>
+            <th scope="col" className="py-2 pr-4 text-left font-medium text-gray-600">
+              Action
+            </th>
+            <th scope="col" className="py-2 text-left font-medium text-gray-600">
+              Metadata
+            </th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-gray-100">
+          {entries.map((entry) => (
+            <tr key={entry.id}>
+              <td className="whitespace-nowrap py-2 pr-4 text-gray-700">
+                {formatDate(entry.createdAt)}
+              </td>
+              <td className="whitespace-nowrap py-2 pr-4 text-gray-700">
+                {entry.actor ?? '—'}
+              </td>
+              <td className="whitespace-nowrap py-2 pr-4 font-medium text-gray-900">
+                {entry.action ?? '—'}
+              </td>
+              <td className="py-2 font-mono text-gray-600">
+                {formatMetadata(entry.metadata)}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
 export default function AdminGiftList() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const [expandedGiftIds, setExpandedGiftIds] = useState<Record<string, boolean>>({});
+
+  const toggleAuditTrail = useCallback((giftId: string) => {
+    setExpandedGiftIds((prev) => ({ ...prev, [giftId]: !prev[giftId] }));
+  }, []);
 
   const cursor = searchParams.get('cursor');
   const page = parsePositiveInt(searchParams.get('page'), 1);
@@ -250,6 +388,9 @@ export default function AdminGiftList() {
               <th scope="col" className="px-4 py-3 text-left font-medium text-gray-700">
                 Created
               </th>
+              <th scope="col" className="px-4 py-3 text-left font-medium text-gray-700">
+                Audit trail
+              </th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100 bg-white">
@@ -259,21 +400,44 @@ export default function AdminGiftList() {
               ))
             ) : gifts.length === 0 ? (
               <tr>
-                <td colSpan={4} className="px-4 py-8 text-center text-gray-500">
+                <td colSpan={5} className="px-4 py-8 text-center text-gray-500">
                   No gifts found.
                 </td>
               </tr>
             ) : (
-              gifts.map((gift) => (
-                <tr key={gift.id} className="hover:bg-gray-50">
-                  <td className="px-4 py-3 font-medium text-gray-900">{gift.name}</td>
-                  <td className="px-4 py-3 text-gray-700">
-                    {formatAmount(gift.amount, gift.currency)}
-                  </td>
-                  <td className="px-4 py-3 text-gray-700">{gift.currency ?? '—'}</td>
-                  <td className="px-4 py-3 text-gray-700">{formatDate(gift.createdAt)}</td>
-                </tr>
-              ))
+              gifts.map((gift) => {
+                const isExpanded = Boolean(expandedGiftIds[gift.id]);
+                return (
+                  <Fragment key={gift.id}>
+                    <tr className="hover:bg-gray-50">
+                      <td className="px-4 py-3 font-medium text-gray-900">{gift.name}</td>
+                      <td className="px-4 py-3 text-gray-700">
+                        {formatAmount(gift.amount, gift.currency)}
+                      </td>
+                      <td className="px-4 py-3 text-gray-700">{gift.currency ?? '—'}</td>
+                      <td className="px-4 py-3 text-gray-700">{formatDate(gift.createdAt)}</td>
+                      <td className="px-4 py-3">
+                        <button
+                          type="button"
+                          aria-expanded={isExpanded}
+                          aria-controls={`audit-trail-${gift.id}`}
+                          className="rounded border border-gray-300 px-2 py-1 text-xs font-medium text-gray-700 hover:bg-gray-100"
+                          onClick={() => toggleAuditTrail(gift.id)}
+                        >
+                          {isExpanded ? 'Hide audit trail' : 'View audit trail'}
+                        </button>
+                      </td>
+                    </tr>
+                    {isExpanded ? (
+                      <tr id={`audit-trail-${gift.id}`} className="bg-gray-50">
+                        <td colSpan={5} className="p-0">
+                          <GiftAuditTrail giftId={gift.id} />
+                        </td>
+                      </tr>
+                    ) : null}
+                  </Fragment>
+                );
+              })
             )}
           </tbody>
         </table>

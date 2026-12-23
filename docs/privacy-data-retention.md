@@ -433,15 +433,16 @@ address and logged.
 The export is produced by:
 
 ```
-GET /api/v1/users/me/export
+POST /api/v1/users/me/data-export
 ```
 
-- The endpoint requires an **authenticated session** and exports only the
-  calling user's data. It returns a JSON payload of the user's profile, gifts,
-  notification preferences, and related records.
-- The generated export is stored in **Redis with a 24-hour TTL** and the
+- The endpoint requires an **authenticated session, CSRF token, and fresh
+  OTP**. It exports only the calling user's profile, gifts sent and received,
+  transactions, audit logs, notification preferences, and related records.
+- The ZIP export is stored in **Redis with a one-hour TTL** and the
   response includes a **single-use download link**. The link can be redeemed
   once; after redemption or TTL expiry it is invalid.
+- The download link is emailed to the user's on-file email address.
 
 **Triggering the export on behalf of a user (support staff):**
 
@@ -467,46 +468,30 @@ counsel before responding.
 
 ---
 
-## 13. Deletion requests (30-day grace period)
+## 13. Deletion requests
 
 A user may request erasure of their account and personal data. Deletion is
-**not immediate**: a **30-day grace period** applies so the user can change
-their mind and so outstanding financial obligations can be settled.
+immediate after a fresh OTP is verified. Before anonymisation, cancellable
+gifts are cancelled and refunds are initiated for captured payments.
 
 ### 13.1 Procedure
 
 1. **Request and re-verification.**
    - The user initiates the deletion request from their authenticated session.
-   - The platform sends an **OTP to the registered phone number**; the user must
-     enter it to confirm the request. This re-verification prevents an attacker
-     with a hijacked session from deleting an account.
-   - On success, mark the account as `pending_deletion` with a
-     `deletion_scheduled_at` timestamp 30 days in the future and notify the
-     user by SMS/email.
-
-2. **Grace period (30 days).**
-   - During the grace period the account remains accessible and the user may
-     cancel the deletion, which clears `pending_deletion` and
-     `deletion_scheduled_at`.
-   - No new gifts may be created from an account pending deletion.
-
-3. **Execution.**
-   - After 30 days, run the erasure steps in §10 (soft-delete user, nullify
-     invitation plaintext, delete sessions, delete Cloudinary assets, log
-     `account_deleted`). Audit logs and financial gift records are retained per
-     §9.
+   - The user enters a newly issued OTP to confirm the request. This
+     re-verification prevents an attacker with a hijacked session from
+     deleting an account.
+   - On success, cancellable gifts are cancelled and captured payments are
+     refunded. If a cancellation or refund fails, deletion is rejected and
+     logged for retry/support.
+   - The account is soft-deleted and identifying fields are anonymised.
+     Financial records and audit logs are retained per §9.
 
 ### 13.2 Rejection conditions
 
-A deletion request is **rejected** (and the user notified with the reason) when:
-
-- The account has **active gifts** — gifts that are funded/locked and not yet
-  claimed, expired, or cancelled. The user must wait until these gifts reach a
-  terminal state, or cancel them where the product allows, before deletion can
-  proceed.
-- There are unresolved payment disputes or chargebacks associated with the
-  account.
-- Identity re-verification (OTP) fails.
+A deletion request is rejected when OTP verification fails or any pending
+gift cannot be cancelled/refunded. Record the outcome and reason in
+`data_subject_requests` and `audit_logs`.
 
 Record every rejection in `audit_logs` with `event_type = 'deletion_rejected'`
 and the reason code.
