@@ -335,6 +335,10 @@ export async function sendAccountDeletionAlert(phone: string, cancelUrl: string)
   });
 }
 
+/**
+ * Sent when a gift expires without being claimed. Tells the recipient the
+ * claim deadline before the funds are refunded to the sender.
+ */
 export async function sendExpiryGraceReminder(
   phone: string,
   amountUsdc: string,

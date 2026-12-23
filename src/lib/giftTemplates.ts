@@ -9,6 +9,7 @@ export interface GiftTemplate {
   themeId?: GiftThemeId;
 }
 
+/** Pre-written gift messages offered to the sender, one per occasion. */
 export const GIFT_TEMPLATES: GiftTemplate[] = [
   {
     id: "birthday",
@@ -68,6 +69,7 @@ export const GIFT_TEMPLATES: GiftTemplate[] = [
   },
 ];
 
+/** Template for a gift with no occasion and an empty suggested message. */
 export const BLANK_TEMPLATE: GiftTemplate = {
   id: "blank",
   occasion: "Custom",

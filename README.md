@@ -409,10 +409,10 @@ Auto-generated API reference docs are published to GitHub Pages on every push to
 
 **📚 [https://joekeyz8.github.io/Lumigift-lumigift/](https://joekeyz8.github.io/Lumigift-lumigift/)**
 
-The docs are generated with [TypeDoc](https://typedoc.org/) from `src/lib` and `src/server/services` (app routes are excluded). To regenerate them locally:
+The docs are generated with [TypeDoc](https://typedoc.org/) from `src/lib`, `src/server`, and `src/hooks` (app routes are excluded). CI fails if any exported symbol lacks a doc comment. To regenerate them locally:
 
 ```bash
-npx typedoc
+npm run typedoc
 ```
 
 ## Software Bill of Materials (SBOM)

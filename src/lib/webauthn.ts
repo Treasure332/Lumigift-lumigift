@@ -101,6 +101,7 @@ async function getCredentials(userId: string): Promise<StoredCredential[]> {
   return rows;
 }
 
+/** Builds WebAuthn registration options for a user, excluding their existing passkeys, and stores the challenge. */
 export async function createRegistrationOptions(userId: string, phone: string) {
   const existing = await getCredentials(userId);
   const options = await generateRegistrationOptions({
@@ -123,6 +124,7 @@ export async function createRegistrationOptions(userId: string, phone: string) {
   return options;
 }
 
+/** Verifies a passkey registration response against the stored challenge and persists the credential. Returns `false` on any failure. */
 export async function verifyRegistration(
   userId: string,
   response: RegistrationResponseJSON
@@ -180,6 +182,7 @@ export async function createAuthenticationOptions(userId: string) {
   return options;
 }
 
+/** Verifies a passkey login response against the stored challenge and credential, then updates the signature counter. Returns `false` on any failure. */
 export async function verifyAuthentication(
   userId: string,
   response: AuthenticationResponseJSON

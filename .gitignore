@@ -131,6 +131,7 @@ Desktop.ini
 
 # External pentest reports must never be committed (#364)
 docs/security/reports/
+docs/api/
 
 # Visual regression baselines MUST be committed (re-include after the
 # generic `__snapshots__/` ignore above). Failed-run temp files stay ignored.
