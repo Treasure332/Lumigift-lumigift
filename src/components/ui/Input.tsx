@@ -41,3 +41,65 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
 );
 
 Input.displayName = "Input";
+```
+
+```tsx
+// src/components/ui/Input.stories.tsx
+import type { Meta, StoryObj } from "@storybook/react";
+import { Input } from "./Input";
+
+const meta: Meta<typeof Input> = {
+  title: "Design System/Input",
+  component: Input,
+  tags: ["autodocs"],
+  argTypes: {
+    label: { control: "text" },
+    error: { control: "text" },
+    hint: { control: "text" },
+    disabled: { control: "boolean" },
+    placeholder: { control: "text" },
+  },
+};
+
+export default meta;
+type Story = StoryObj<typeof Input>;
+
+export const Default: Story = {
+  args: {
+    label: "Email address",
+    placeholder: "you@example.com",
+  },
+};
+
+export const WithHint: Story = {
+  args: {
+    label: "Email address",
+    placeholder: "you@example.com",
+    hint: "We'll never share your email.",
+  },
+};
+
+export const Disabled: Story = {
+  args: {
+    label: "Email address",
+    placeholder: "you@example.com",
+    disabled: true,
+  },
+};
+
+export const Loading: Story = {
+  args: {
+    label: "Email address",
+    placeholder: "Loading...",
+    disabled: true,
+    "aria-busy": true,
+  },
+};
+
+export const Error: Story = {
+  args: {
+    label: "Email address",
+    placeholder: "you@example.com",
+    error: "Please enter a valid email address.",
+  },
+};

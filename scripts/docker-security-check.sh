@@ -85,7 +85,7 @@ if [ "$RUNNING_USER" -eq 0 ]; then
     echo "❌ SECURITY FAILURE: Container is running as root (UID 0)!"
     FAILURES=$((FAILURES + 1))
 else
-    echo "✅ Verified non-root user: UID $RUNNING_USER, GID $RUNNING_GROUP (nextjs:nodejs)"
+    echo "✅ Verified non-root user: UID $RUNNING_USER, GID $RUNNING_GROUP (lumigift)"
 fi
 
 echo ""

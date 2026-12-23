@@ -14,7 +14,7 @@ export const POST = withErrorHandler(
     const session = await getServerSession(authOptions);
     if (!session?.user) {
       return NextResponse.json<ApiResponse<never>>(
-        { success: false, error: "Unauthorized" },
+        { success: false, error: "Unauthorized", code: "UNAUTHORIZED" },
         { status: 401 }
       );
     }
@@ -43,7 +43,7 @@ export const POST = withErrorHandler(
     if (!gift) {
       recordClaimFailure(ip, userId, giftId);
       return NextResponse.json<ApiResponse<never>>(
-        { success: false, error: "Gift not found" },
+        { success: false, error: "Gift not found", code: "GIFT_NOT_FOUND" },
         { status: 404 }
       );
     }

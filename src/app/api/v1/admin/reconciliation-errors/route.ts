@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAdmin } from '@/lib/auth/require-admin';
 import { listUnresolvedReconciliationErrors } from '@/lib/services/payment-reconciliation.service';
+import { createAuditLog } from '@/server/services/audit.service';
 import type { ApiResponse } from '@/lib/types/api';
 
 export const dynamic = 'force-dynamic';
@@ -29,6 +30,15 @@ export async function GET(req: NextRequest): Promise<NextResponse<ApiResponse>> 
 
   try {
     const errors = await listUnresolvedReconciliationErrors(limit);
+
+    await createAuditLog({
+      actor: adminCheck.adminId,
+      action: 'view_reconciliation_errors',
+      resourceType: 'reconciliation_error',
+      resourceId: 'list',
+      metadata: { limit: limit ?? null },
+    });
+
     return NextResponse.json({ success: true, data: errors }, { status: 200 });
   } catch (error) {
     console.error('[reconciliation-errors] Failed to list unresolved errors', error);

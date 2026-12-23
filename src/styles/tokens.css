@@ -21,17 +21,18 @@
   --color-border: #2a2a3a;
   --color-border-subtle: #1e1e2a;
 
-  /* Text */
+  /* Text — tuned for ≥ 4.5:1 on --color-bg, --color-bg-surface and
+     --color-bg-elevated (#642) */
   --color-text-primary: #f0f0f5;
-  --color-text-secondary: #9898b0;
-  --color-text-muted: #8a8aa3;
+  --color-text-secondary: #a8a8c0;
+  --color-text-muted: #9a9ab3;
   --color-text-inverse: #0d0d14;
 
-  /* Semantic */
-  --color-success: #22c55e;
-  --color-warning: #f59e0b;
-  --color-error: #f87171;
-  --color-info: #60a5fa;
+  /* Semantic — tuned for ≥ 4.5:1 on dark backgrounds (#642) */
+  --color-success: #4ade80;
+  --color-warning: #fbbf24;
+  --color-error: #fca5a5;
+  --color-info: #93c5fd;
 
   /* Typography */
   --font-sans: var(--font-inter, "Inter"), system-ui, -apple-system, sans-serif;
@@ -133,11 +134,11 @@
 [data-theme="light"] {
   --color-scheme: light;
 
-  /* Brand — darkened for ≥ 4.5:1 contrast on light backgrounds (#474) */
+  /* Brand — darkened for ≥ 4.5:1 contrast on light backgrounds (#474, #642) */
   --color-brand-primary: #5a2ee0;
   --color-brand-primary-hover: #4a24bd;
-  --color-brand-secondary: #d64545;
-  --color-brand-accent: #b8860b;
+  --color-brand-secondary: #c02626;
+  --color-brand-accent: #8a6508;
 
   --color-bg: #f5f5fa;
   --color-bg-surface: #ffffff;
@@ -148,7 +149,7 @@
 
   --color-text-primary: #0d0d14;
   --color-text-secondary: #4a4a62;
-  --color-text-muted: #62627a;
+  --color-text-muted: #5a5a72;
   --color-text-inverse: #f0f0f5;
 
   /* Darker status colours keep ≥ 4.5:1 on light backgrounds (#371) */
@@ -168,11 +169,11 @@
   :root:not([data-theme="dark"]) {
     --color-scheme: light;
 
-    /* Brand — darkened for ≥ 4.5:1 contrast on light backgrounds (#474) */
+    /* Brand — darkened for ≥ 4.5:1 contrast on light backgrounds (#474, #642) */
     --color-brand-primary: #5a2ee0;
     --color-brand-primary-hover: #4a24bd;
-    --color-brand-secondary: #d64545;
-    --color-brand-accent: #b8860b;
+    --color-brand-secondary: #c02626;
+    --color-brand-accent: #8a6508;
 
     --color-bg: #f5f5fa;
     --color-bg-surface: #ffffff;
@@ -183,7 +184,7 @@
 
     --color-text-primary: #0d0d14;
     --color-text-secondary: #4a4a62;
-    --color-text-muted: #62627a;
+    --color-text-muted: #5a5a72;
     --color-text-inverse: #f0f0f5;
 
     /* Darker status colours keep ≥ 4.5:1 on light backgrounds (#371) */

@@ -32,8 +32,19 @@ const TEST_GIFT_ID = "550e8400-e29b-41d4-a716-446655440000";
 const CLAIM_GIFT_ID = "00000000-0000-0000-0000-000000000001";
 const RECIPIENT_KEY = "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
 
-/** Minimum recommended touch target height in CSS pixels (WCAG 2.5.5). */
+/** Minimum recommended touch target size in CSS pixels (WCAG 2.5.5). */
 const MIN_TOUCH_TARGET_PX = 44;
+
+/**
+ * Mobile viewports required by Issue #712.
+ * Tests are parameterised over these so both iPhone SE (375×812) and
+ * iPhone 14 (390×844) layouts are exercised in every configured engine
+ * (Chromium and WebKit).
+ */
+const MOBILE_VIEWPORTS = [
+  { name: "iPhone SE 375x812", width: 375, height: 812 },
+  { name: "iPhone 14 390x844", width: 390, height: 844 },
+] as const;
 
 // ─── Mock helpers ──────────────────────────────────────────────────────────────
 
@@ -186,6 +197,93 @@ async function getElementHeight(page: Page, selector: string): Promise<number | 
   return box?.height ?? null;
 }
 
+/**
+ * Asserts every visible interactive element (button, link, input, select,
+ * textarea, or anything with role=button) is at least 44×44 CSS px so it can
+ * be reliably tapped with a finger. Elements that are hidden, disabled or
+ * zero-sized (e.g. visually-hidden helpers) are skipped.
+ */
+async function assertTapTargetsMeetMinimum(page: Page) {
+  const violations = await page.evaluate((minSize: number) => {
+    const selector = [
+      "button",
+      "a[href]",
+      "input:not([type='hidden'])",
+      "select",
+      "textarea",
+      "[role='button']",
+      "[role='link']",
+    ].join(",");
+
+    const results: Array<{ tag: string; text: string; width: number; height: number }> = [];
+    const elements = Array.from(document.querySelectorAll<HTMLElement>(selector));
+
+    for (const el of elements) {
+      const style = window.getComputedStyle(el);
+      if (
+        style.display === "none" ||
+        style.visibility === "hidden" ||
+        style.opacity === "0" ||
+        el.hasAttribute("disabled") ||
+        el.getAttribute("aria-hidden") === "true"
+      ) {
+        continue;
+      }
+
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) continue;
+
+      // Skip elements that are entirely off-screen (e.g. skip links).
+      if (rect.bottom < 0 || rect.right < 0) continue;
+
+      if (rect.width < minSize || rect.height < minSize) {
+        results.push({
+          tag: el.tagName.toLowerCase(),
+          text: (el.textContent ?? el.getAttribute("aria-label") ?? "").trim().slice(0, 40),
+          width: Math.round(rect.width),
+          height: Math.round(rect.height),
+        });
+      }
+    }
+    return results;
+  }, MIN_TOUCH_TARGET_PX);
+
+  expect(
+    violations,
+    `Tap targets smaller than ${MIN_TOUCH_TARGET_PX}×${MIN_TOUCH_TARGET_PX}px: ${JSON.stringify(
+      violations
+    )}`
+  ).toEqual([]);
+}
+
+/**
+ * Asserts the gift list container is scrollable (or that the page itself can
+ * scroll) so all gifts remain reachable on a small screen.
+ */
+async function assertGiftListScrollable(page: Page) {
+  const scrollable = await page.evaluate(() => {
+    const candidates = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        "[data-testid='gift-list'], [data-testid='gifts-list'], ul, ol, main, section"
+      )
+    );
+
+    const isScrollable = (el: HTMLElement) => {
+      const style = window.getComputedStyle(el);
+      const overflowY = style.overflowY;
+      const allowsScroll = overflowY === "auto" || overflowY === "scroll";
+      return allowsScroll && el.scrollHeight > el.clientHeight + 1;
+    };
+
+    if (candidates.some(isScrollable)) return true;
+
+    // Fall back to the document itself being scrollable.
+    return document.documentElement.scrollHeight > document.documentElement.clientHeight + 1;
+  });
+
+  expect(scrollable, "Gift list should be scrollable on mobile").toBe(true);
+}
+
 // ─── §1  Login flow at mobile viewport ────────────────────────────────────────
 
 test.describe("Mobile: Login flow", () => {
@@ -242,170 +340,230 @@ test.describe("Mobile: Login flow", () => {
   });
 });
 
-// ─── §2  Gift send flow at mobile viewport ─────────────────────────────────────
+// ─── §2  Gift send flow at mobile viewports ────────────────────────────────────
 
-test.describe("Mobile: Gift send flow", () => {
-  test("send page renders without horizontal scroll", async ({ page }) => {
-    await mockAuthSession(page);
-    await mockSendGift(page);
-    await page.goto("/send");
-    await assertNoHorizontalScroll(page);
+for (const viewport of MOBILE_VIEWPORTS) {
+  test.describe(`Mobile: Gift send flow (${viewport.name})`, () => {
+    test.use({ viewport: { width: viewport.width, height: viewport.height } });
+
+    test("send page renders without horizontal scroll", async ({ page }) => {
+      await mockAuthSession(page);
+      await mockSendGift(page);
+      await page.goto("/send");
+      await assertNoHorizontalScroll(page);
+    });
+
+    test("all gift form fields are visible at mobile viewport", async ({ page }) => {
+      await mockAuthSession(page);
+      await mockSendGift(page);
+      await page.goto("/send");
+
+      // All required inputs should be in the viewport (visible without scrolling)
+      await expect(page.locator('input[name="recipientName"]')).toBeVisible();
+      await expect(page.locator('input[name="recipientPhone"]')).toBeVisible();
+      await expect(page.locator('input[name="amountNgn"]')).toBeVisible();
+      await expect(page.locator('input[name="unlockAt"]')).toBeVisible();
+    });
+
+    test("submit button is visible and meets touch-target size on mobile", async ({ page }) => {
+      await mockAuthSession(page);
+      await mockSendGift(page);
+      await page.goto("/send");
+
+      const submitButton = page.locator('button[type="submit"]').first();
+      await expect(submitButton).toBeVisible();
+
+      const height = await getElementHeight(page, 'button[type="submit"]');
+      if (height !== null) {
+        expect(height).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET_PX);
+      }
+    });
+
+    test("form validation errors are readable at mobile viewport", async ({ page }) => {
+      await mockAuthSession(page);
+      await mockSendGift(page);
+      await page.goto("/send");
+
+      // Submit empty form
+      await page.locator('button[type="submit"]').first().click();
+
+      // At least one validation error should be visible
+      const errorLocator = page
+        .getByText(/required|must be|enter a valid|minimum/i)
+        .or(page.getByRole("alert"));
+      await expect(errorLocator.first()).toBeVisible({ timeout: 10_000 });
+      await assertNoHorizontalScroll(page);
+    });
+
+    test("full send flow completes and redirects to gift page on mobile", async ({ page }) => {
+      await mockAuthSession(page);
+      await mockSendGift(page);
+      await page.goto("/send");
+
+      const unlockAt = new Date(Date.now() + 86_400_000);
+      const unlockValue = unlockAt.toISOString().slice(0, 16);
+
+      await page.locator('input[name="recipientName"]').fill("Test Recipient");
+      await page.locator('input[name="recipientPhone"]').fill(TEST_PHONE);
+      await page.locator('input[name="amountNgn"]').fill("1000");
+      await page.locator('input[name="unlockAt"]').fill(unlockValue);
+
+      const messageField = page.locator('textarea[name="message"], input[name="message"]');
+      if (await messageField.count()) {
+        await messageField.first().fill("Happy testing!");
+      }
+
+      await assertNoHorizontalScroll(page);
+
+      await page.locator('button[type="submit"]').first().click();
+
+      // The flow should end on the gift detail page (payment callback redirect).
+      await expect(page).toHaveURL(new RegExp(`/gifts/${TEST_GIFT_ID}`), { timeout: 15_000 });
+      await assertNoHorizontalScroll(page);
+    });
   });
+}
 
-  test("all gift form fields are visible at mobile viewport", async ({ page }) => {
-    await mockAuthSession(page);
-    await mockSendGift(page);
-    await page.goto("/send");
+// ─── §3  Dashboard at mobile viewports ─────────────────────────────────────────
 
-    // All required inputs should be in the viewport (visible without scrolling)
-    await expect(page.locator('input[name="recipientName"]')).toBeVisible();
-    await expect(page.locator('input[name="recipientPhone"]')).toBeVisible();
-    await expect(page.locator('input[name="amountNgn"]')).toBeVisible();
-    await expect(page.locator('input[name="unlockAt"]')).toBeVisible();
+for (const viewport of MOBILE_VIEWPORTS) {
+  test.describe(`Mobile: Dashboard (${viewport.name})`, () => {
+    test.use({ viewport: { width: viewport.width, height: viewport.height } });
+
+    test("dashboard renders without horizontal scroll", async ({ page }) => {
+      await mockAuthSession(page);
+      await mockGiftsList(page);
+      await page.goto("/dashboard");
+      await assertNoHorizontalScroll(page);
+    });
+
+    test("gift list items are visible on mobile", async ({ page }) => {
+      await mockAuthSession(page);
+      await mockGiftsList(page);
+      await page.goto("/dashboard");
+
+      // The gift card / list item for Alice should be visible
+      await expect(page.getByText("Alice")).toBeVisible({ timeout: 10_000 });
+    });
+
+    test("gift list is scrollable on mobile", async ({ page }) => {
+      await mockAuthSession(page);
+      await mockGiftsList(page);
+      await page.goto("/dashboard");
+
+      await expect(page.getByText("Alice")).toBeVisible({ timeout: 10_000 });
+      await assertGiftListScrollable(page);
+    });
+
+    test("Send a gift CTA button is visible and tappable on mobile", async ({ page }) => {
+      await mockAuthSession(page);
+      await mockGiftsList(page);
+      await page.goto("/dashboard");
+
+      const cta = page
+        .getByRole("link", { name: /send a gift/i })
+        .or(page.getByRole("button", { name: /send a gift/i }))
+        .first();
+
+      await expect(cta).toBeVisible({ timeout: 10_000 });
+
+      const box = await cta.boundingBox();
+      if (box) {
+        expect(box.height).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET_PX);
+        expect(box.width).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET_PX);
+      }
+    });
+
+    test("all interactive tap targets are at least 44x44 px on mobile", async ({ page }) => {
+      await mockAuthSession(page);
+      await mockGiftsList(page);
+      await page.goto("/dashboard");
+
+      await expect(page.getByText("Alice")).toBeVisible({ timeout: 10_000 });
+      await assertTapTargetsMeetMinimum(page);
+    });
+
+    test("navigation / header is visible and not clipped on mobile", async ({ page }) => {
+      await mockAuthSession(page);
+      await mockGiftsList(page);
+      await page.goto("/dashboard");
+
+      const header = page.locator("header, nav").first();
+      await expect(header).toBeVisible();
+      await assertNoHorizontalScroll(page);
+    });
   });
+}
 
-  test("submit button is visible and meets touch-target size on mobile", async ({ page }) => {
-    await mockAuthSession(page);
-    await mockSendGift(page);
-    await page.goto("/send");
+// ─── §4  Gift claim flow at mobile viewports ───────────────────────────────────
 
-    const submitButton = page.locator('button[type="submit"]').first();
-    await expect(submitButton).toBeVisible();
+for (const viewport of MOBILE_VIEWPORTS) {
+  test.describe(`Mobile: Gift claim flow (${viewport.name})`, () => {
+    test.use({ viewport: { width: viewport.width, height: viewport.height } });
 
-    const height = await getElementHeight(page, 'button[type="submit"]');
-    if (height !== null) {
-      expect(height).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET_PX);
-    }
-  });
+    const claimUrl = `/gifts/${CLAIM_GIFT_ID}?stellarKey=${RECIPIENT_KEY}`;
 
-  test("form validation errors are readable at mobile viewport", async ({ page }) => {
-    await mockAuthSession(page);
-    await mockSendGift(page);
-    await page.goto("/send");
+    test("claim page renders without horizontal scroll", async ({ page }) => {
+      await mockClaimGift(page, "unlocked");
+      await page.goto(claimUrl);
+      await assertNoHorizontalScroll(page);
+    });
 
-    // Submit empty form
-    await page.locator('button[type="submit"]').first().click();
+    test("claim button is visible and meets touch-target size on unlocked gift", async ({ page }) => {
+      await mockClaimGift(page, "unlocked");
+      await page.goto(claimUrl);
 
-    // At least one validation error should be visible
-    const errorLocator = page
-      .getByText(/required|must be|enter a valid|minimum/i)
-      .or(page.getByRole("alert"));
-    await expect(errorLocator.first()).toBeVisible({ timeout: 10_000 });
-    await assertNoHorizontalScroll(page);
-  });
-});
+      const claimButton = page.getByRole("button", { name: /claim gift/i });
+      await expect(claimButton).toBeVisible({ timeout: 10_000 });
 
-// ─── §3  Dashboard at mobile viewport ─────────────────────────────────────────
+      const box = await claimButton.boundingBox();
+      if (box) {
+        expect(box.height).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET_PX);
+        expect(box.width).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET_PX);
+      }
+    });
 
-test.describe("Mobile: Dashboard", () => {
-  test("dashboard renders without horizontal scroll", async ({ page }) => {
-    await mockAuthSession(page);
-    await mockGiftsList(page);
-    await page.goto("/dashboard");
-    await assertNoHorizontalScroll(page);
-  });
+    test("locked gift hides amount on mobile", async ({ page }) => {
+      await mockClaimGift(page, "locked");
+      await page.goto(claimUrl);
 
-  test("gift list items are visible on mobile", async ({ page }) => {
-    await mockAuthSession(page);
-    await mockGiftsList(page);
-    await page.goto("/dashboard");
+      await expect(page.getByText("₦ ••••••")).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByRole("button", { name: /claim gift/i })).not.toBeVisible();
+    });
 
-    // The gift card / list item for Alice should be visible
-    await expect(page.getByText("Alice")).toBeVisible({ timeout: 10_000 });
-  });
+    test("successful claim completes on mobile viewport", async ({ page }) => {
+      await mockClaimGift(page, "unlocked");
 
-  test("Send a gift CTA button is visible and tappable on mobile", async ({ page }) => {
-    await mockAuthSession(page);
-    await mockGiftsList(page);
-    await page.goto("/dashboard");
-
-    const cta = page
-      .getByRole("link", { name: /send a gift/i })
-      .or(page.getByRole("button", { name: /send a gift/i }))
-      .first();
-
-    await expect(cta).toBeVisible({ timeout: 10_000 });
-
-    const height = await getElementHeight(page, '[href="/send"], button');
-    if (height !== null) {
-      expect(height).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET_PX);
-    }
-  });
-
-  test("navigation / header is visible and not clipped on mobile", async ({ page }) => {
-    await mockAuthSession(page);
-    await mockGiftsList(page);
-    await page.goto("/dashboard");
-
-    const header = page.locator("header, nav").first();
-    await expect(header).toBeVisible();
-    await assertNoHorizontalScroll(page);
-  });
-});
-
-// ─── §4  Gift claim flow at mobile viewport ────────────────────────────────────
-
-test.describe("Mobile: Gift claim flow", () => {
-  const claimUrl = `/gifts/${CLAIM_GIFT_ID}?stellarKey=${RECIPIENT_KEY}`;
-
-  test("claim page renders without horizontal scroll", async ({ page }) => {
-    await mockClaimGift(page, "unlocked");
-    await page.goto(claimUrl);
-    await assertNoHorizontalScroll(page);
-  });
-
-  test("claim button is visible and meets touch-target size on unlocked gift", async ({ page }) => {
-    await mockClaimGift(page, "unlocked");
-    await page.goto(claimUrl);
-
-    const claimButton = page.getByRole("button", { name: /claim gift/i });
-    await expect(claimButton).toBeVisible({ timeout: 10_000 });
-
-    const box = await claimButton.boundingBox();
-    if (box) {
-      expect(box.height).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET_PX);
-    }
-  });
-
-  test("locked gift hides amount on mobile", async ({ page }) => {
-    await mockClaimGift(page, "locked");
-    await page.goto(claimUrl);
-
-    await expect(page.getByText("₦ ••••••")).toBeVisible({ timeout: 10_000 });
-    await expect(page.getByRole("button", { name: /claim gift/i })).not.toBeVisible();
-  });
-
-  test("successful claim completes on mobile viewport", async ({ page }) => {
-    await mockClaimGift(page, "unlocked");
-
-    // Override the claim API to also update gift state after claim
-    let callCount = 0;
-    await page.route(`**/api/v1/gifts/${CLAIM_GIFT_ID}`, (route) => {
-      callCount++;
-      const status = callCount === 1 ? "unlocked" : "claimed";
-      route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          success: true,
-          data: {
-            id: CLAIM_GIFT_ID,
-            recipientName: "Ada",
-            amountNgn: 5000,
-            amountUsdc: "3.00",
-            message: "Happy birthday!",
-            status,
-            unlockAt: new Date(Date.now() - 3_600_000).toISOString(),
-          },
-        }),
+      // Override the claim API to also update gift state after claim
+      let callCount = 0;
+      await page.route(`**/api/v1/gifts/${CLAIM_GIFT_ID}`, (route) => {
+        callCount++;
+        const status = callCount === 1 ? "unlocked" : "claimed";
+        route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            success: true,
+            data: {
+              id: CLAIM_GIFT_ID,
+              recipientName: "Ada",
+              amountNgn: 5000,
+              amountUsdc: "3.00",
+              message: "Happy birthday!",
+              status,
+              unlockAt: new Date(Date.now() - 3_600_000).toISOString(),
+            },
+          }),
+        });
       });
-    });
 
-    await page.goto(claimUrl);
-    await page.getByRole("button", { name: /claim gift/i }).click();
+      await page.goto(claimUrl);
+      await page.getByRole("button", { name: /claim gift/i }).click();
 
-    await expect(page.getByRole("button", { name: /claim gift/i })).not.toBeVisible({
-      timeout: 10_000,
+      await expect(page.getByRole("button", { name: /claim gift/i })).not.toBeVisible({
+        timeout: 10_000,
+      });
+      await assertNoHorizontalScroll(page);
     });
   });
-});
+}
