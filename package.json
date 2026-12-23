@@ -101,7 +101,7 @@
     "react-hook-form": "^7.90.0",
     "redis": "^6.3.0",
     "resend": "^6.39.0",
-    "stripe": "^23.0.0",
+    "stripe": "^23.4.0",
     "zod": "^4.4.3"
   },
   "devDependencies": {
