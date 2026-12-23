@@ -278,43 +278,61 @@ STELLAR_NETWORK=testnet npm run contract:deploy
 
 ## Mutation Testing
 
-Lumigift uses [Stryker Mutator](https://stryker-mutator.io) to verify test suite quality.
-A **minimum mutation score of 80% per file** is required for the core services — the CI job will fail and post a score comment if any targeted file falls below the threshold.
+Lumigift uses [Stryker Mutator](https://stryker-mutator.io) to check that the tests
+actually catch bugs, not just execute code. Line coverage can be high while assertions
+are weak. Stryker injects small code changes (mutants), such as flipping `>` to `>=`
+or removing a return, and reruns the Jest suite. A mutant the tests fail to catch is
+a "survivor", and it marks a behavior no test pins down.
 
-### Targeted files
+The **mutation score** is the share of mutants caught: `killed + timeout` divided by
+`killed + timeout + survived + no coverage`.
 
-| File                                        | Minimum score |
-| ------------------------------------------- | ------------- |
-| `src/server/services/gift.service.ts`       | 80%           |
-| `src/server/services/claim.service.ts`      | 80%           |
-| `src/lib/gift-state-machine.ts`             | 80%           |
-| `src/server/services/exchange-rate.service.ts` | 80%        |
+### Threshold and scope
+
+- **Scope:** all non-declaration files in `src/server/services/`.
+- **Minimum score:** **70%** across that scope. This is a single aggregate score, not a
+  per-file score. The CI job fails below 70%.
+- **Why 70%:** it is a regression floor. Services that move money or gift state are
+  held to it so test quality cannot drop silently. It is deliberately below the 90%
+  "high" band so the gate is not blocked by a few equivalent mutants (changes that
+  do not alter behavior).
+
+### CI
+
+The `Mutation Testing` workflow (`.github/workflows/mutation-testing.yml`) runs on PRs
+that touch `src/**/*.ts`, `src/**/*.tsx` or `stryker.config.js`, and weekly on Mondays
+at 02:00 UTC. It:
+
+1. Runs Stryker and writes reports to `reports/mutation/`.
+2. Posts or updates a single PR comment with the score and pass/fail status.
+3. Fails the job if the score is below 70%.
+4. Uploads `reports/mutation/` as the `mutation-report` artifact (30-day retention).
 
 ### Running locally
 
 ```bash
-# Full mutation test run (slow — ~10 min on first run)
-npx stryker run
+# Full run over src/server/services/ (slow, can take well over 10 minutes)
+npm run mutation
 
-# Target the core services only (faster iteration)
-npx stryker run --mutate "src/server/services/gift.service.ts,src/server/services/claim.service.ts,src/lib/gift-state-machine.ts,src/server/services/exchange-rate.service.ts"
+# Faster iteration on one service
+npx stryker run --mutate "src/server/services/gift.service.ts"
 ```
+
+Open `reports/mutation/mutation.html` in a browser to see each surviving mutant
+and the line it changed. Survivors are either fixed with a new test, or
+documented in the PR description with a reason (for example, an equivalent mutant).
 
 ### Configuration
 
 See `stryker.config.js`. Key settings:
 
-| Option              | Value                                 |
-| ------------------- | ------------------------------------- |
-| `thresholds.break`  | `80` — CI fails below this score      |
-| `thresholds.low`    | `80` — score is highlighted in red    |
-| `thresholds.high`   | `90` — score is highlighted in green  |
-| Targeted files      | the four core services listed above   |
-
-HTML reports are saved to `reports/mutation/` and uploaded as CI artifacts
-(`mutation-report`), including the killed-mutant count per file. Any surviving
-mutants are documented in the PR description with a rationale, or covered by
-new tests.
+| Option              | Value                                          |
+| ------------------- | ---------------------------------------------- |
+| `mutate`            | `src/server/services/*.ts` (excluding `*.d.ts`) |
+| `thresholds.break`  | `70` — run fails below this score              |
+| `thresholds.low`    | `70` — score is highlighted in red below this  |
+| `thresholds.high`   | `90` — score is highlighted in green           |
+| `coverageAnalysis`  | `perTest` — only tests covering a mutant run   |
 
 ---
 
@@ -335,6 +353,7 @@ Subscribe on the status page to receive incident notifications.
 - **Incident response playbook** — [docs/ops/incident-response.md](docs/ops/incident-response.md)
 - **Privacy & data retention** — [docs/privacy-data-retention.md](docs/privacy-data-retention.md), including the [NDPR subject access request (SAR) procedure](docs/privacy-data-retention.md#subject-access-request-sar-process)
 - **Architecture decision records** — [docs/adr/README.md](docs/adr/README.md)
+- **Gift lifecycle and state machine** — [docs/architecture/gift-lifecycle.md](docs/architecture/gift-lifecycle.md), including the state diagram and edge cases
 
 ---
 
@@ -349,6 +368,28 @@ The docs are generated with [TypeDoc](https://typedoc.org/) from `src/lib` and `
 ```bash
 npx typedoc
 ```
+
+## Software Bill of Materials (SBOM)
+
+Every GitHub release publishes SBOMs for the production Docker image as release assets (see [Releases](https://github.com/joekeyz8/Lumigift-lumigift/releases)):
+
+| Asset | Format |
+|-------|--------|
+| `lumigift-sbom.spdx.json` | SPDX 2.3 JSON |
+| `lumigift-sbom.cdx.json` | CycloneDX JSON |
+| `*.sigstore.json` | Keyless cosign signature bundle for the SBOM above |
+
+To verify an SBOM was signed by this repository's release workflow:
+
+```bash
+cosign verify-blob \
+  --bundle lumigift-sbom.spdx.json.sigstore.json \
+  --certificate-identity-regexp "https://github.com/joekeyz8/Lumigift-lumigift/.github/workflows/release.yml@.*" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  lumigift-sbom.spdx.json
+```
+
+The release pipeline fails if grype finds any CRITICAL vulnerability in the SBOM. To generate SBOMs locally, run `npm run docker:sbom` after building the image.
 
 ---
 

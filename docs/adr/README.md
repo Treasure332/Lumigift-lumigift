@@ -34,3 +34,4 @@ An ADR is a short document that captures a single architectural decision. It ans
 | [ADR-0009](0009-referral-programme.md)             | Referral Programme Design                  | Proposed | 2026-10-25 |
 | [ADR-0010](0010-business-accounts-model.md)        | Business Accounts Model                    | Proposed | 2026-10-25 |
 | [ADR-0011](0011-redis-cache-strategy.md)           | Redis Cache Strategy                       | Proposed | 2026-10-25 |
+| [ADR-0012](0012-notification-delivery.md)          | Notification Delivery Strategy             | Proposed | 2026-12-21 |

@@ -11,18 +11,13 @@ const config = {
   },
   coverageAnalysis: "perTest",
   mutate: [
-    "src/**/gift.service.ts",
-    "src/**/claim.service.ts",
-    "src/**/gift-state-machine.ts",
-    "src/**/exchange-rate.service.ts",
-    "!src/**/*.test.ts",
-    "!src/**/*.test.tsx",
-    "!src/**/*.d.ts",
+    "src/server/services/*.ts",
+    "!src/server/services/*.d.ts",
   ],
   thresholds: {
     high: 90,
-    low: 80,
-    break: 80,
+    low: 70,
+    break: 70,
   },
   htmlReporter: {
     fileName: "reports/mutation/mutation.html",

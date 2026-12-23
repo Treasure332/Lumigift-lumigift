@@ -21,6 +21,10 @@
       "schedule": "0 9 * * *"
     },
     {
+      "path": "/api/v1/cron/gift-reminders",
+      "schedule": "*/5 * * * *"
+    },
+    {
       "path": "/api/v1/cron/purge-deleted-accounts",
       "schedule": "0 3 * * *"
     }

@@ -29,6 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write # keyless cosign signing of SBOM blobs
     outputs:
       spdx_path: ${{ steps.sbom.outputs.spdx_path }}
       cyclonedx_path: ${{ steps.sbom.outputs.cyclonedx_path }}
@@ -43,42 +44,43 @@ jobs:
           IMAGE_REF="${{ vars.DOCKER_IMAGE || format('{0}/{1}', github.repository_owner, github.event.repository.name) }}:${{ needs.release-please.outputs.tag_name }}"
           echo "image_ref=${IMAGE_REF}" >> "$GITHUB_OUTPUT"
 
+      - name: Build release image
+        run: docker build -t lumigift-app:latest --target runner .
+
       - name: Install Syft
         uses: anchore/sbom-action/download-syft@v0
 
-      - name: Generate SBOMs
-        id: sbom
-        env:
-          IMAGE_REF: ${{ steps.image.outputs.image_ref }}
-        run: |
-          chmod +x scripts/generate-sbom.sh
-          scripts/generate-sbom.sh "${IMAGE_REF}"
-          SPDX_PATH="sbom.spdx.json"
-          CYCLONEDX_PATH="sbom.cyclonedx.json"
-          if [ ! -f "${SPDX_PATH}" ]; then
-            SPDX_PATH="$(ls -1 *.spdx.json 2>/dev/null | head -n1)"
-          fi
-          if [ ! -f "${CYCLONEDX_PATH}" ]; then
-            CYCLONEDX_PATH="$(ls -1 *.cyclonedx.json 2>/dev/null | head -n1)"
-          fi
-          if [ -z "${SPDX_PATH}" ] || [ ! -f "${SPDX_PATH}" ]; then
-            echo "::error::SPDX-JSON SBOM was not generated"
-            exit 1
-          fi
-          if [ -z "${CYCLONEDX_PATH}" ] || [ ! -f "${CYCLONEDX_PATH}" ]; then
-            echo "::error::CycloneDX SBOM was not generated"
-            exit 1
-          fi
-          echo "spdx_path=${SPDX_PATH}" >> "$GITHUB_OUTPUT"
-          echo "cyclonedx_path=${CYCLONEDX_PATH}" >> "$GITHUB_OUTPUT"
+      - name: Install Grype
+        uses: anchore/sbom-action/download-grype@v0
 
-      - name: Upload SBOMs as release assets
+      - name: Generate SBOMs (npm run docker:sbom)
+        id: sbom
+        run: |
+          npm run docker:sbom
+          echo "spdx_path=lumigift-sbom.spdx.json" >> "$GITHUB_OUTPUT"
+          echo "cyclonedx_path=lumigift-sbom.cdx.json" >> "$GITHUB_OUTPUT"
+
+      - name: Fail release on CRITICAL vulnerabilities (grype)
+        run: grype "sbom:${{ steps.sbom.outputs.spdx_path }}" --fail-on critical
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@dc72c7d5c4d10cd6bcb8cf6e3fd625a9e5e537da # v3.7.0
+
+      - name: Sign SBOMs (keyless)
+        run: |
+          for SBOM in "${{ steps.sbom.outputs.spdx_path }}" "${{ steps.sbom.outputs.cyclonedx_path }}"; do
+            cosign sign-blob --yes --bundle "${SBOM}.sigstore.json" "${SBOM}"
+          done
+
+      - name: Upload SBOMs and signatures as release assets
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.release-please.outputs.tag_name }}
           files: |
             ${{ steps.sbom.outputs.spdx_path }}
             ${{ steps.sbom.outputs.cyclonedx_path }}
+            ${{ steps.sbom.outputs.spdx_path }}.sigstore.json
+            ${{ steps.sbom.outputs.cyclonedx_path }}.sigstore.json
 
   cosign-sign:
     name: Sign Image and Attest SBOM

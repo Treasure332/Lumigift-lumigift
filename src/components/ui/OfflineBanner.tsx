@@ -21,6 +21,10 @@
 import { useNetworkStatus } from "@/hooks/useNetworkStatus";
 import styles from "./OfflineBanner.module.css";
 
+// Exported for Storybook stories and tests so connectivity states can be
+// rendered deterministically without mocking the hook.
+export type OfflineBannerState = "online" | "offline" | "reconnected";
+
 interface OfflineBannerProps {
   /**
    * Optional callback invoked when the user clicks the "Retry" button
@@ -28,10 +32,19 @@ interface OfflineBannerProps {
    * shown.
    */
   onRetry?: () => void;
+  /**
+   * Optional explicit connectivity state. When provided it overrides the
+   * value from `useNetworkStatus`, which is useful for stories, tests and
+   * server-rendered previews.
+   */
+  state?: OfflineBannerState;
 }
 
-export function OfflineBanner({ onRetry }: OfflineBannerProps) {
-  const { isOnline, justReconnected } = useNetworkStatus();
+export function OfflineBanner({ onRetry, state }: OfflineBannerProps) {
+  const network = useNetworkStatus();
+
+  const isOnline = state ? state !== "offline" : network.isOnline;
+  const justReconnected = state ? state === "reconnected" : network.justReconnected;
 
   // Nothing to show when fully online and not freshly reconnected
   if (isOnline && !justReconnected) return null;

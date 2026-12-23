@@ -56,6 +56,7 @@ const TYPE_LABELS: Record<string, string> = {
   gift_received: "Gift received",
   gift_unlocked: "Gift unlocked",
   gift_claimed: "Gift claimed",
+  gift_expiry_warning: "Expiring soon",
   payment_confirmed: "Payment confirmed",
   otp: "Security",
   system: "System",
