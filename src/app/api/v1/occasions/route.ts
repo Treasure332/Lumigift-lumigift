@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { createOccasion, listOccasions, type Occasion } from "@/server/services/occasion.service";
+import {
+  createOccasion,
+  getOccasionTemplates,
+  listOccasions,
+  type Occasion,
+} from "@/server/services/occasion.service";
+import type { GiftTemplate } from "@/lib/giftTemplates";
 import { createOccasionSchema } from "@/types/schemas";
 import { withErrorHandler, withCsrf, validateBody } from "@/server/middleware";
 import type { ApiResponse } from "@/types";
@@ -14,8 +20,19 @@ async function requireUserId(): Promise<string | null> {
 const unauthorized = () =>
   NextResponse.json<ApiResponse<never>>({ success: false, error: "Unauthorized" }, { status: 401 });
 
-/** GET /api/v1/occasions — list the current user's saved occasions (issue #341). */
-export const GET = withErrorHandler(async () => {
+/**
+ * GET /api/v1/occasions?include=templates — occasion catalogue with message
+ * templates and default theme ids (issue #697). Public, no session needed.
+ *
+ * GET /api/v1/occasions — list the current user's saved occasions (issue #341).
+ */
+export const GET = withErrorHandler(async (req: NextRequest) => {
+  if (req.nextUrl.searchParams.get("include") === "templates") {
+    return NextResponse.json<ApiResponse<GiftTemplate[]>>({
+      success: true,
+      data: getOccasionTemplates(),
+    });
+  }
   const userId = await requireUserId();
   if (!userId) return unauthorized();
   return NextResponse.json<ApiResponse<Occasion[]>>({

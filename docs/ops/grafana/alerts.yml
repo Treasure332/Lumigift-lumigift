@@ -1,0 +1,118 @@
+# Error-budget burn-rate alerts — see docs/ops/slo-dashboards.md.
+#
+# Thresholds (30-day budget = 720 h):
+#   1h window burning > 2 % of monthly budget  => burn_rate1h > 14.4
+#   6h window burning > 5 % of monthly budget  => burn_rate6h > 6
+#
+# Rules reference recording rules in recording-rules.yml.
+
+groups:
+  - name: slo-burn-rate
+    rules:
+      # ── Gift creation success (99.5 %) ──
+      - alert: SLOGiftCreationBurnRate1hHigh
+        expr: slo:gift_creation:burn_rate1h > 14.4
+        for: 2m
+        labels:
+          severity: P1
+          owner: engineering-lead
+          slo: gift_creation
+        annotations:
+          summary: "Gift creation: >2% of monthly error budget consumed in 1h"
+          runbook_url: "https://github.com/joekeyz8/Lumigift-lumigift/blob/main/docs/ops/runbook.md#slo-dashboards"
+      - alert: SLOGiftCreationBurnRate6hHigh
+        expr: slo:gift_creation:burn_rate6h > 6
+        for: 15m
+        labels:
+          severity: P2
+          owner: engineering-lead
+          slo: gift_creation
+        annotations:
+          summary: "Gift creation: >5% of monthly error budget consumed in 6h"
+          runbook_url: "https://github.com/joekeyz8/Lumigift-lumigift/blob/main/docs/ops/runbook.md#slo-dashboards"
+
+      # ── Claim success (99 %) ──
+      - alert: SLOClaimBurnRate1hHigh
+        expr: slo:claim:burn_rate1h > 14.4
+        for: 2m
+        labels:
+          severity: P1
+          owner: engineering-lead
+          slo: claim
+        annotations:
+          summary: "Claim success: >2% of monthly error budget consumed in 1h"
+          runbook_url: "https://github.com/joekeyz8/Lumigift-lumigift/blob/main/docs/ops/runbook.md#slo-dashboards"
+      - alert: SLOClaimBurnRate6hHigh
+        expr: slo:claim:burn_rate6h > 6
+        for: 15m
+        labels:
+          severity: P2
+          owner: engineering-lead
+          slo: claim
+        annotations:
+          summary: "Claim success: >5% of monthly error budget consumed in 6h"
+          runbook_url: "https://github.com/joekeyz8/Lumigift-lumigift/blob/main/docs/ops/runbook.md#slo-dashboards"
+
+      # ── P99 API latency < 2 s ──
+      - alert: SLOLatencyP99BurnRate1hHigh
+        expr: slo:latency_p99:burn_rate1h > 14.4
+        for: 2m
+        labels:
+          severity: P1
+          owner: engineering-lead
+          slo: latency_p99
+        annotations:
+          summary: "P99 latency: >2% of monthly error budget consumed in 1h"
+          runbook_url: "https://github.com/joekeyz8/Lumigift-lumigift/blob/main/docs/ops/runbook.md#slo-dashboards"
+      - alert: SLOLatencyP99BurnRate6hHigh
+        expr: slo:latency_p99:burn_rate6h > 6
+        for: 15m
+        labels:
+          severity: P2
+          owner: engineering-lead
+          slo: latency_p99
+        annotations:
+          summary: "P99 latency: >5% of monthly error budget consumed in 6h"
+          runbook_url: "https://github.com/joekeyz8/Lumigift-lumigift/blob/main/docs/ops/runbook.md#slo-dashboards"
+
+      # ── Launch-gate SLOs ──
+      - alert: SLOAvailabilityBurnRate1hHigh
+        expr: slo:availability:burn_rate1h > 14.4
+        for: 2m
+        labels:
+          severity: P1
+          owner: engineering-lead
+          slo: availability
+        annotations:
+          summary: "Availability: >2% of monthly error budget consumed in 1h"
+          runbook_url: "https://github.com/joekeyz8/Lumigift-lumigift/blob/main/docs/ops/runbook.md#slo-dashboards"
+      - alert: SLOAvailabilityBurnRate6hHigh
+        expr: slo:availability:burn_rate6h > 6
+        for: 15m
+        labels:
+          severity: P2
+          owner: engineering-lead
+          slo: availability
+        annotations:
+          summary: "Availability: >5% of monthly error budget consumed in 6h"
+          runbook_url: "https://github.com/joekeyz8/Lumigift-lumigift/blob/main/docs/ops/runbook.md#slo-dashboards"
+      - alert: SLOPaymentBurnRate1hHigh
+        expr: slo:payment_success:burn_rate1h > 14.4
+        for: 2m
+        labels:
+          severity: P1
+          owner: engineering-lead
+          slo: payment_success
+        annotations:
+          summary: "Payment success: >2% of monthly error budget consumed in 1h"
+          runbook_url: "https://github.com/joekeyz8/Lumigift-lumigift/blob/main/docs/ops/runbook.md#slo-dashboards"
+      - alert: SLOPaymentBurnRate6hHigh
+        expr: slo:payment_success:burn_rate6h > 6
+        for: 15m
+        labels:
+          severity: P2
+          owner: engineering-lead
+          slo: payment_success
+        annotations:
+          summary: "Payment success: >5% of monthly error budget consumed in 6h"
+          runbook_url: "https://github.com/joekeyz8/Lumigift-lumigift/blob/main/docs/ops/runbook.md#slo-dashboards"

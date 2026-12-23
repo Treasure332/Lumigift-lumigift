@@ -15,7 +15,7 @@ import { defineConfig, devices } from "@playwright/test";
  * Update all mobile baselines at once:
  *   npm run test:visual:update -- --project=mobile-375 --project=mobile-390 --project=mobile-428
  *
- * Pixel-diff threshold: 0.5% (maxDiffPixelRatio: 0.005).
+ * Pixel-diff threshold: 0.1% (maxDiffPixelRatio: 0.001).
  * CI fails if any snapshot exceeds this threshold.
  *
  * Flaky tests: quarantine per CONTRIBUTING.md §"Flaky screenshot tests".
@@ -32,9 +32,9 @@ export default defineConfig({
   reporter: process.env.CI ? "github" : "list",
   expect: {
     toHaveScreenshot: {
-      // CI requires strict 0.5% tolerance to catch real layout regressions
-      // while avoiding false positives from sub-pixel anti-aliasing.
-      maxDiffPixelRatio: 0.005,
+      // CI requires a strict 0.1% tolerance to catch real layout regressions.
+      // Do not override per assertion; change baselines via test:visual:update.
+      maxDiffPixelRatio: 0.001,
     },
   },
   use: {

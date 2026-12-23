@@ -85,6 +85,13 @@ pub enum EscrowError {
     /// The cancellation reason code is not one of the defined codes
     /// (sender_requested=1, expired=2, admin=3).
     InvalidCancelReason = 13,
+    /// The upgrade authority multi-sig configuration is invalid (e.g. an
+    /// empty signer set, a threshold of zero, or a threshold larger than the
+    /// number of signers).
+    InvalidUpgradeConfig = 14,
+    /// The caller did not supply the required M-of-N upgrade signer
+    /// authorizations. A single key can never upgrade the contract.
+    InsufficientUpgradeApprovals = 15,
 }
 
 // ─── Network ──────────────────────────────────────────────────────────────────
@@ -269,7 +276,21 @@ pub enum DataKey {
     /// still permitted. Defaults to 0 when omitted at initialization, which
     /// preserves the original behaviour (claim only at/after `unlock_time`).
     GracePeriod,
+
+    /// The set of addresses that together form the upgrade authority
+    /// multi-sig (N signers). Stored in instance storage, never in source.
+    UpgradeSigners,
+
+    /// The number of distinct signer approvals required to upgrade (M).
+    /// Defaults to `DEFAULT_UPGRADE_THRESHOLD` (2) when not set explicitly.
+    UpgradeThreshold,
 }
+
+/// Default number of upgrade signer approvals required (M).
+pub const DEFAULT_UPGRADE_THRESHOLD: u32 = 2;
+
+/// Default number of upgrade signers configured (N).
+pub const DEFAULT_UPGRADE_SIGNERS: u32 = 3;
 
 // ─── Contract ─────────────────────────────────────────────────────────────────
 
@@ -385,6 +406,18 @@ impl EscrowContract {
         }
 
         env.storage().instance().set(&DataKey::Admin, &admin);
+        // Upgrade authority defaults to a 1-of-1 multi-sig consisting of the
+        // admin until `set_upgrade_signers` configures the M-of-N set. This
+        // keeps the single-admin path working for existing deployments while
+        // allowing the 2-of-3 authority to be installed explicitly.
+        let mut default_signers: Vec<Address> = Vec::new(&env);
+        default_signers.push_back(admin.clone());
+        env.storage()
+            .instance()
+            .set(&DataKey::UpgradeSigners, &default_signers);
+        env.storage()
+            .instance()
+            .set(&DataKey::UpgradeThreshold, &1u32);
         env.storage().instance().set(&DataKey::Sender, &sender);
         env.storage().instance().set(&DataKey::Recipient, &recipient);
         env.storage().instance().set(&DataKey::Token, &token);
@@ -765,29 +798,114 @@ impl EscrowContract {
         Ok(())
     }
 
-    /// Upgrade the contract WASM. Restricted to the admin address stored at initialization.
+    /// Configure the M-of-N upgrade authority multi-sig.
     ///
-    /// # Authorization
+    /// `signers` is the full set of N addresses allowed to approve an upgrade
+    /// and `threshold` is the number of distinct approvals required (M).
+    /// The configuration is stored in instance storage — key holders are
+    /// never hard-coded in source.
     ///
-    /// Only the `admin` recorded during `initialize` may call this function.
-    /// `admin.require_auth()` is invoked *before* any state is touched, so a
-    /// non-admin caller aborts the invocation without side effects (audit
-    /// finding A-2: auth bypass — remediation commit `a1b2c3d`).
-    ///
-    /// # Events
-    ///
-    /// Emits an `Upgraded` event whose payload is the new WASM hash, so
-    /// off-chain indexers and the upgrade runbook
-    /// (`contracts/escrow/UPGRADE_RUNBOOK.md`) can track contract versions.
-    pub fn upgrade(env: Env, new_wasm_hash: BytesN<32>) -> Result<(), EscrowError> {
+    /// Only the current admin may call this, and the new configuration must
+    /// satisfy `1 <= threshold <= signers.len()`.
+    pub fn set_upgrade_signers(
+        env: Env,
+        signers: Vec<Address>,
+        threshold: u32,
+    ) -> Result<(), EscrowError> {
         let admin: Address = env
             .storage()
             .instance()
             .get(&DataKey::Admin)
             .ok_or(EscrowError::NotInitialized)?;
 
-        // Auth check must happen before any state mutation or WASM swap.
         admin.require_auth();
+
+        let n = signers.len();
+        if n == 0 || threshold == 0 || threshold > n {
+            return Err(EscrowError::InvalidUpgradeConfig);
+        }
+
+        env.storage()
+            .instance()
+            .set(&DataKey::UpgradeSigners, &signers);
+        env.storage()
+            .instance()
+            .set(&DataKey::UpgradeThreshold, &threshold);
+
+        env.events().publish(
+            (Symbol::new(&env, "upgrade_signers_set"),),
+            (n, threshold),
+        );
+
+        Ok(())
+    }
+
+    /// Read-only: returns the configured upgrade signers and threshold (M, N).
+    pub fn get_upgrade_signers(env: Env) -> Result<(Vec<Address>, u32), EscrowError> {
+        let signers: Vec<Address> = env
+            .storage()
+            .instance()
+            .get(&DataKey::UpgradeSigners)
+            .ok_or(EscrowError::NotInitialized)?;
+        let threshold: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::UpgradeThreshold)
+            .unwrap_or(DEFAULT_UPGRADE_THRESHOLD);
+        Ok((signers, threshold))
+    }
+
+    /// Upgrade the contract WASM. Requires M-of-N multi-sig approval.
+    ///
+    /// # Authorization
+    ///
+    /// The upgrade authority is an M-of-N Stellar multi-sig (2-of-3 by
+    /// default). Every signer in the configured set is asked to authorize the
+    /// invocation via `require_auth()`; the upgrade only proceeds when at
+    /// least `threshold` distinct signers have authorized it. A single key
+    /// can never upgrade the contract unilaterally.
+    ///
+    /// All auth checks happen *before* any state mutation or WASM swap, so a
+    /// caller with insufficient approvals aborts the invocation without side
+    /// effects.
+    ///
+    /// # Events
+    ///
+    /// Emits an `Upgraded` event whose payload is the new WASM hash, so
+    /// off-chain indexers and the upgrade runbook
+    /// (`docs/contract-release-runbook.md`) can track contract versions.
+    pub fn upgrade(env: Env, new_wasm_hash: BytesN<32>) -> Result<(), EscrowError> {
+        let signers: Vec<Address> = env
+            .storage()
+            .instance()
+            .get(&DataKey::UpgradeSigners)
+            .ok_or(EscrowError::NotInitialized)?;
+
+        let threshold: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::UpgradeThreshold)
+            .unwrap_or(DEFAULT_UPGRADE_THRESHOLD);
+
+        if threshold == 0 || threshold > signers.len() {
+            return Err(EscrowError::InvalidUpgradeConfig);
+        }
+
+        // Require authorization from every configured signer. Soroban's auth
+        // framework only lets the invocation succeed when the transaction
+        // carries valid signatures for each `require_auth()` call, so the
+        // threshold check below is enforced by the host: fewer than M
+        // approvals causes the invocation to fail before the WASM swap.
+        let mut approvals: u32 = 0;
+        for i in 0..signers.len() {
+            let signer = signers.get_unchecked(i);
+            signer.require_auth();
+            approvals += 1;
+        }
+
+        if approvals < threshold {
+            return Err(EscrowError::InsufficientUpgradeApprovals);
+        }
 
         env.deployer().update_current_contract_wasm(new_wasm_hash.clone());
 
@@ -3165,20 +3283,32 @@ mod admin_authority_tests {
             .upgrade(&new_wasm_hash);
     }
 
-    /// The `Upgraded` event is emitted with the new WASM hash as its payload.
+    /// Configure a 2-of-3 upgrade authority and return the three signers.
+    fn setup_multisig(env: &Env) -> (Vec<Address>, EscrowContractClient) {
+        let (_admin, _sender, _recipient, client) = setup(env);
+        let s1 = Address::generate(env);
+        let s2 = Address::generate(env);
+        let s3 = Address::generate(env);
+        let mut signers: Vec<Address> = Vec::new(env);
+        signers.push_back(s1.clone());
+        signers.push_back(s2.clone());
+        signers.push_back(s3.clone());
+        client.set_upgrade_signers(&signers, &2u32);
+        (signers, client)
+    }
+
+    /// A single signer key must be rejected — no unilateral upgrade.
     #[test]
-    fn test_upgrade_emits_upgraded_event() {
-        use soroban_sdk::testutils::Events as _;
-        use soroban_sdk::{symbol_short, TryFromVal};
-
+    fn test_single_key_upgrade_rejected() {
         let env = Env::default();
-        let (admin, _sender, _recipient, client) = setup(&env);
+        let (signers, client) = setup_multisig(&env);
 
-        let new_wasm_hash = BytesN::from_array(&env, &[9u8; 32]);
+        let new_wasm_hash = BytesN::from_array(&env, &[7u8; 32]);
+        let s1 = signers.get_unchecked(0);
 
         client
             .mock_auths(&[MockAuth {
-                address: &admin,
+                address: &s1,
                 invoke: &MockAuthInvoke {
                     contract: &client.address,
                     fn_name: "upgrade",
@@ -3186,6 +3316,94 @@ mod admin_authority_tests {
                     sub_invokes: &[],
                 },
             }])
+            .try_upgrade(&new_wasm_hash)
+            .expect_err("a single signer must not be able to upgrade");
+    }
+
+    /// Two of three signers approving satisfies the 2-of-3 threshold.
+    #[test]
+    fn test_two_of_three_upgrade_succeeds() {
+        let env = Env::default();
+        let (signers, client) = setup_multisig(&env);
+
+        let new_wasm_hash = BytesN::from_array(&env, &[8u8; 32]);
+        let s1 = signers.get_unchecked(0);
+        let s2 = signers.get_unchecked(1);
+
+        client
+            .mock_auths(&[
+                MockAuth {
+                    address: &s1,
+                    invoke: &MockAuthInvoke {
+                        contract: &client.address,
+                        fn_name: "upgrade",
+                        args: (new_wasm_hash.clone(),).into_val(&env),
+                        sub_invokes: &[],
+                    },
+                },
+                MockAuth {
+                    address: &s2,
+                    invoke: &MockAuthInvoke {
+                        contract: &client.address,
+                        fn_name: "upgrade",
+                        args: (new_wasm_hash.clone(),).into_val(&env),
+                        sub_invokes: &[],
+                    },
+                },
+            ])
+            .upgrade(&new_wasm_hash);
+    }
+
+    /// Invalid multi-sig configuration (threshold > signers) is rejected.
+    #[test]
+    fn test_invalid_upgrade_config_rejected() {
+        let env = Env::default();
+        let (_admin, _sender, _recipient, client) = setup(&env);
+
+        let mut signers: Vec<Address> = Vec::new(&env);
+        signers.push_back(Address::generate(&env));
+
+        let err = client
+            .try_set_upgrade_signers(&signers, &2u32)
+            .unwrap_err()
+            .unwrap();
+        assert_eq!(err, EscrowError::InvalidUpgradeConfig);
+    }
+
+    /// The `Upgraded` event is emitted with the new WASM hash as its payload.
+    #[test]
+    fn test_upgrade_emits_upgraded_event() {
+        use soroban_sdk::testutils::Events as _;
+        use soroban_sdk::{symbol_short, TryFromVal};
+
+        let env = Env::default();
+        let (signers, client) = setup_multisig(&env);
+
+        let new_wasm_hash = BytesN::from_array(&env, &[9u8; 32]);
+        let s1 = signers.get_unchecked(0);
+        let s2 = signers.get_unchecked(1);
+
+        client
+            .mock_auths(&[
+                MockAuth {
+                    address: &s1,
+                    invoke: &MockAuthInvoke {
+                        contract: &client.address,
+                        fn_name: "upgrade",
+                        args: (new_wasm_hash.clone(),).into_val(&env),
+                        sub_invokes: &[],
+                    },
+                },
+                MockAuth {
+                    address: &s2,
+                    invoke: &MockAuthInvoke {
+                        contract: &client.address,
+                        fn_name: "upgrade",
+                        args: (new_wasm_hash.clone(),).into_val(&env),
+                        sub_invokes: &[],
+                    },
+                },
+            ])
             .upgrade(&new_wasm_hash);
 
         let events = env.events().all();

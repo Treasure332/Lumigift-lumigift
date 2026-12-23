@@ -18,6 +18,9 @@ type Step = "phone" | "otp" | "passkey-offer";
 const RESEND_COOLDOWN_SECONDS = 60;
 const MAX_ATTEMPTS = 5;
 
+const MAX_ATTEMPTS = 5;
+const RESEND_COOLDOWN_SECONDS = 60;
+
 /**
  * Validates that a callbackUrl is safe (same origin, relative path only).
  * Prevents open-redirect attacks via crafted callbackUrl query params.

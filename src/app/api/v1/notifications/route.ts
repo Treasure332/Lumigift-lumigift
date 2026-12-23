@@ -1,8 +1,10 @@
 /**
  * GET  /api/v1/notifications — returns paginated notifications for the authenticated user
- * PATCH /api/v1/notifications — marks notification(s) as read
+ * PATCH /api/v1/notifications — marks notification(s) as read, or updates
+ *                               per-category notification preferences
  *
  * Issue #153 — User notification center
+ * Issue #699 — Notification preferences save path
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -10,6 +12,7 @@ import { getServerSession } from "next-auth";
 import { z } from "zod";
 import pool, { readPool } from "@/lib/db";
 import { authOptions } from "@/lib/auth";
+import { updatePreferences } from "@/server/services/notification-preferences.service";
 import { withErrorHandler } from "@/server/middleware";
 import type { ApiResponse } from "@/types";
 
@@ -36,6 +39,17 @@ interface NotificationsResponse {
 const patchSchema = z.union([
   z.object({ ids: z.array(z.string().uuid()).min(1) }),
   z.object({ all: z.literal(true) }),
+  z.object({
+    preferences: z
+      .array(
+        z.object({
+          channel: z.enum(["sms", "email", "push"]),
+          category: z.enum(["security", "lifecycle", "marketing"]),
+          enabled: z.boolean(),
+        })
+      )
+      .min(1),
+  }),
 ]);
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -124,6 +138,15 @@ export const PATCH = withErrorHandler(async (req: NextRequest) => {
       { success: false, error: parsed.error.issues[0].message },
       { status: 400 }
     );
+  }
+
+  if ("preferences" in parsed.data) {
+    // Security-category entries are ignored by the service (cannot be disabled)
+    const prefs = await updatePreferences(userId, parsed.data.preferences, userId);
+    return NextResponse.json<ApiResponse<{ preferences: typeof prefs.preferences }>>({
+      success: true,
+      data: { preferences: prefs.preferences },
+    });
   }
 
   const now = new Date().toISOString();

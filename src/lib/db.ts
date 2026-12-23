@@ -69,19 +69,47 @@ function buildConnectionString(
   return `postgres://${user}:${pass}@${host}:${port}/${dbname}`;
 }
 
+/**
+ * Resolves the pool size limits, preferring the DATABASE_POOL_MAX /
+ * DATABASE_POOL_MIN environment variables (issue #650) and falling back to
+ * the values from serverConfig. Invalid or non-positive values are ignored.
+ */
+function resolvePoolLimits(): { min: number; max: number } {
+  const parse = (raw: string | undefined): number | undefined => {
+    if (raw === undefined || raw.trim() === "") return undefined;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
+  };
+  const envMax = parse(process.env.DATABASE_POOL_MAX);
+  const envMin = parse(process.env.DATABASE_POOL_MIN);
+  const max = envMax ?? serverConfig.database.poolMax;
+  const min = envMin ?? serverConfig.database.poolMin;
+  return { min: Math.min(min, max), max };
+}
+
 function poolConfig(connectionString: string): PoolConfig {
+  const { min, max } = resolvePoolLimits();
   return {
     connectionString,
-    min: serverConfig.database.poolMin,
-    max: serverConfig.database.poolMax,
+    min,
+    max,
     idleTimeoutMillis: serverConfig.database.idleTimeoutMs,
     connectionTimeoutMillis: serverConfig.database.connectionTimeoutMs,
   };
 }
 
-function attachPoolListeners(target: Pool, label: string) {
-  target.on("connect", () => {
-    // Fires for each new physical connection added to the pool
+/** Statement timeout for the analytics pool (long-running report queries). */
+const ANALYTICS_STATEMENT_TIMEOUT_MS = 30_000;
+
+function attachPoolListeners(target: Pool, label: string, statementTimeoutMs: number) {
+  target.on("connect", (client) => {
+    // Fires for each new physical connection added to the pool. Cap every
+    // statement server-side so a runaway query cannot pin the connection (issue #704).
+    client
+      .query(`SET statement_timeout = ${statementTimeoutMs}`)
+      .catch((err: Error) => {
+        console.error(`[db] Failed to set statement_timeout on ${label} connection:`, err.message);
+      });
   });
   target.on("error", (err) => {
     console.error(`[db] Unexpected ${label} pool error:`, err.message);
@@ -91,10 +119,12 @@ function attachPoolListeners(target: Pool, label: string) {
 /**
  * Active pools. These are reassigned atomically during a blue-green swap so
  * that importers always see the current pool. Consumers must reference the
- * exported `pool`/`readPool` bindings rather than caching them at module load.
+ * exported `pool`/`readPool`/`analyticsPool` bindings rather than caching them
+ * at module load.
  */
 let activePool: Pool;
 let activeReadPool: Pool;
+let activeAnalyticsPool: Pool;
 
 /**
  * Creates a fresh pool for the given connection string and verifies it can
@@ -102,10 +132,11 @@ let activeReadPool: Pool;
  */
 async function createHealthyPool(
   connectionString: string,
-  label: string
+  label: string,
+  statementTimeoutMs: number
 ): Promise<Pool> {
   const candidate = new Pool(poolConfig(connectionString));
-  attachPoolListeners(candidate, label);
+  attachPoolListeners(candidate, label, statementTimeoutMs);
   try {
     await candidate.query("SELECT 1");
   } catch (err) {
@@ -123,15 +154,18 @@ async function createHealthyPool(
 async function swapPool(
   current: Pool,
   connectionString: string,
-  label: string
+  label: string,
+  statementTimeoutMs: number
 ): Promise<Pool> {
-  const next = await createHealthyPool(connectionString, label);
+  const next = await createHealthyPool(connectionString, label, statementTimeoutMs);
   // Atomic reference swap — new queries use `next` immediately.
   const previous = current;
   if (label === "primary") {
     activePool = next;
-  } else {
+  } else if (label === "read replica") {
     activeReadPool = next;
+  } else {
+    activeAnalyticsPool = next;
   }
   // Drain the old pool after in-flight queries finish.
   previous.end().catch((err) => {
@@ -147,6 +181,7 @@ async function swapPool(
  */
 let refreshInFlight: Promise<void> | undefined;
 
+/** Fetches fresh database credentials and swaps the primary and read-replica pools. Concurrent calls share one in-flight refresh. */
 export function refreshCredentials(): Promise<void> {
   if (refreshInFlight) return refreshInFlight;
   refreshInFlight = (async () => {
@@ -157,16 +192,26 @@ export function refreshCredentials(): Promise<void> {
         serverConfig.database.primaryEndpoint,
         serverConfig.database.url
       );
-      await swapPool(activePool, primaryUrl, "primary");
+      const statementTimeoutMs = serverConfig.database.statementTimeoutMs;
+      await swapPool(activePool, primaryUrl, "primary", statementTimeoutMs);
 
+      let replicaUrl: string | undefined;
       if (serverConfig.database.readReplicaUrl) {
-        const replicaUrl = buildConnectionString(
+        replicaUrl = buildConnectionString(
           creds,
           serverConfig.database.readReplicaEndpoint,
           serverConfig.database.readReplicaUrl
         );
-        await swapPool(activeReadPool, replicaUrl, "read replica");
+        await swapPool(activeReadPool, replicaUrl, "read replica", statementTimeoutMs);
       }
+
+      // Analytics reads follow the replica when configured, otherwise the primary.
+      await swapPool(
+        activeAnalyticsPool,
+        replicaUrl ?? primaryUrl,
+        "analytics",
+        ANALYTICS_STATEMENT_TIMEOUT_MS
+      );
     } finally {
       refreshInFlight = undefined;
     }
@@ -177,15 +222,22 @@ export function refreshCredentials(): Promise<void> {
 // Bootstrap the pools synchronously with the static connection string so the
 // module is usable immediately; refreshCredentials() upgrades to Secrets
 // Manager credentials once resolved.
+const statementTimeoutMs = serverConfig.database.statementTimeoutMs;
+
 activePool = new Pool(poolConfig(serverConfig.database.url));
-attachPoolListeners(activePool, "primary");
+attachPoolListeners(activePool, "primary", statementTimeoutMs);
 
 activeReadPool = serverConfig.database.readReplicaUrl
   ? new Pool(poolConfig(serverConfig.database.readReplicaUrl))
   : activePool;
 if (activeReadPool !== activePool) {
-  attachPoolListeners(activeReadPool, "read replica");
+  attachPoolListeners(activeReadPool, "read replica", statementTimeoutMs);
 }
+
+activeAnalyticsPool = new Pool(
+  poolConfig(serverConfig.database.readReplicaUrl ?? serverConfig.database.url)
+);
+attachPoolListeners(activeAnalyticsPool, "analytics", ANALYTICS_STATEMENT_TIMEOUT_MS);
 
 /**
  * The active primary pool. Always read through this binding (do not cache it)
@@ -212,6 +264,18 @@ export const readPool: Pool = new Proxy({} as Pool, {
 });
 
 /**
+ * Pool for long-running analytics/report queries. Uses a 30s statement timeout
+ * instead of the default so reports can finish, while OLTP traffic on `pool`
+ * and `readPool` keeps the tighter default. Never use it for request-path reads.
+ */
+export const analyticsPool: Pool = new Proxy({} as Pool, {
+  get(_target, prop) {
+    const value = Reflect.get(activeAnalyticsPool, prop, activeAnalyticsPool);
+    return typeof value === "function" ? value.bind(activeAnalyticsPool) : value;
+  },
+});
+
+/**
  * Returns a snapshot of the current connection pool metrics.
  * Suitable for inclusion in health-check responses.
  *
@@ -234,16 +298,49 @@ export interface PoolMetrics {
   connectionTimeoutMs: number;
 }
 
+/** Returns a snapshot of the active primary pool's connection counts and configured limits. */
 export function getPoolMetrics(): PoolMetrics {
+  const { min, max } = resolvePoolLimits();
   return {
     total: activePool.totalCount,
     idle: activePool.idleCount,
     waiting: activePool.waitingCount,
-    min: serverConfig.database.poolMin,
-    max: serverConfig.database.poolMax,
+    min,
+    max,
     idleTimeoutMs: serverConfig.database.idleTimeoutMs,
     connectionTimeoutMs: serverConfig.database.connectionTimeoutMs,
   };
+}
+
+/**
+ * Snapshot of the live pool gauges for metrics export (issue #650).
+ * `readPool` is only reported separately when it is backed by its own pool.
+ */
+export interface PoolGaugeSnapshot {
+  pool: "primary" | "read_replica";
+  totalCount: number;
+  idleCount: number;
+  waitingCount: number;
+}
+
+export function collectPoolGauges(): PoolGaugeSnapshot[] {
+  const snapshots: PoolGaugeSnapshot[] = [
+    {
+      pool: "primary",
+      totalCount: activePool.totalCount,
+      idleCount: activePool.idleCount,
+      waitingCount: activePool.waitingCount,
+    },
+  ];
+  if (activeReadPool !== activePool) {
+    snapshots.push({
+      pool: "read_replica",
+      totalCount: activeReadPool.totalCount,
+      idleCount: activeReadPool.idleCount,
+      waitingCount: activeReadPool.waitingCount,
+    });
+  }
+  return snapshots;
 }
 
 /**
@@ -268,6 +365,7 @@ export function logPoolMetrics() {
 export async function closePool() {
   await activePool.end();
   if (activeReadPool !== activePool) await activeReadPool.end();
+  await activeAnalyticsPool.end();
   console.log("[db] Pool closed.");
 }
 

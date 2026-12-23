@@ -7,6 +7,7 @@ import {
 } from "@/lib/contracts/escrow-client";
 import { sendClaimConfirmationEmail } from "@/lib/email";
 import type { Gift } from "@/types";
+import { recordInAppNotification } from "./in-app-notification.service";
 
 /**
  * Thrown when a gift has already been claimed (or transitioned away from
@@ -81,6 +82,14 @@ export async function claimGift(
         amountNgn: gift.amountNgn,
       }).catch((err: unknown) => console.error("[email] claim_confirmation failed:", err));
     }
+
+    // Tell the sender their gift was claimed (Issue #699). Best-effort.
+    void recordInAppNotification(
+      { userId: gift.senderId },
+      "gift_claimed",
+      "Your gift has been claimed by the recipient.",
+      gift.id
+    );
 
     return { txHash };
   } catch (err) {

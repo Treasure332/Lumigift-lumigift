@@ -49,6 +49,134 @@ jobs:
           path: axe-results.json
           retention-days: 30
 
+  # ── WCAG 2.1 AA colour-contrast lint for --color-* tokens ────────────────────
+  color-contrast:
+    name: Colour Contrast Audit (WCAG 2.1 AA)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 20
+
+      - name: Lint --color-* tokens for WCAG 2.1 AA contrast
+        # Issue #642 — parses CSS custom properties from the design-token stylesheets
+        # and asserts every text/background pair meets 4.5:1 (body text) and
+        # 3:1 (large text). Fails the PR if any token pair falls below threshold.
+        run: |
+          node <<'EOF'
+          const fs = require('fs');
+          const path = require('path');
+
+          const ROOT = process.cwd();
+          const SKIP_DIRS = new Set(['node_modules', '.git', '.next', 'dist', 'build', 'coverage']);
+          const TOKEN_FILES = [];
+
+          (function walk(dir) {
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              if (SKIP_DIRS.has(entry.name)) continue;
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) walk(full);
+              else if (/\.(css|scss)$/.test(entry.name)) TOKEN_FILES.push(full);
+            }
+          })(ROOT);
+
+          // Collect --color-* declarations (last declaration wins per token name).
+          const tokens = new Map();
+          const declRe = /(--color-[a-z0-9-]+)\s*:\s*([^;{}]+);/gi;
+          for (const file of TOKEN_FILES) {
+            const css = fs.readFileSync(file, 'utf8');
+            let m;
+            while ((m = declRe.exec(css)) !== null) {
+              tokens.set(m[1].toLowerCase(), m[2].trim());
+            }
+          }
+
+          const parseColor = (value) => {
+            const v = value.trim().toLowerCase();
+            let m = v.match(/^#([0-9a-f]{3})$/);
+            if (m) {
+              const [r, g, b] = m[1].split('').map((c) => parseInt(c + c, 16));
+              return { r, g, b };
+            }
+            m = v.match(/^#([0-9a-f]{6})$/);
+            if (m) {
+              return {
+                r: parseInt(m[1].slice(0, 2), 16),
+                g: parseInt(m[1].slice(2, 4), 16),
+                b: parseInt(m[1].slice(4, 6), 16),
+              };
+            }
+            m = v.match(/^rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)/);
+            if (m) return { r: +m[1], g: +m[2], b: +m[3] };
+            return null;
+          };
+
+          const luminance = ({ r, g, b }) => {
+            const chan = (c) => {
+              const s = c / 255;
+              return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+            };
+            return 0.2126 * chan(r) + 0.7152 * chan(g) + 0.0722 * chan(b);
+          };
+
+          const contrast = (a, b) => {
+            const la = luminance(a);
+            const lb = luminance(b);
+            const [hi, lo] = la > lb ? [la, lb] : [lb, la];
+            return (hi + 0.05) / (lo + 0.05);
+          };
+
+          const BODY_MIN = 4.5;
+          const LARGE_MIN = 3.0;
+
+          // Resolve background variants: --color-background and --color-bg-*.
+          const backgrounds = [...tokens.keys()].filter(
+            (k) => k === '--color-background' || k.startsWith('--color-bg-')
+          );
+          // Resolve foreground text tokens: --color-text-* and --color-foreground.
+          const foregrounds = [...tokens.keys()].filter(
+            (k) => k === '--color-foreground' || k.startsWith('--color-text-')
+          );
+
+          if (backgrounds.length === 0 || foregrounds.length === 0) {
+            console.log('No --color-* background/foreground token pairs found; skipping.');
+            process.exit(0);
+          }
+
+          const failures = [];
+          let checked = 0;
+
+          for (const fgKey of foregrounds) {
+            const fg = parseColor(tokens.get(fgKey));
+            if (!fg) continue;
+            for (const bgKey of backgrounds) {
+              const bg = parseColor(tokens.get(bgKey));
+              if (!bg) continue;
+              checked += 1;
+              const ratio = contrast(fg, bg);
+              const isLarge = /large|heading|display|title/.test(fgKey);
+              const required = isLarge ? LARGE_MIN : BODY_MIN;
+              if (ratio < required) {
+                failures.push(
+                  `${fgKey} (${tokens.get(fgKey)}) on ${bgKey} (${tokens.get(bgKey)}): ` +
+                    `actual ${ratio.toFixed(2)}:1, required ${required.toFixed(1)}:1`
+                );
+              }
+            }
+          }
+
+          console.log(`Checked ${checked} colour token pair(s).`);
+          if (failures.length > 0) {
+            console.error(`\n❌ ${failures.length} token pair(s) below WCAG 2.1 AA threshold:`);
+            for (const f of failures) console.error(`  - ${f}`);
+            process.exit(1);
+          }
+          console.log('✅ All colour token pairs meet WCAG 2.1 AA contrast requirements.');
+          EOF
+=======
+
   # ── @axe-core/playwright: full-page E2E audits ───────────────────────────────
   axe-e2e:
     name: axe-core Accessibility Audit (Playwright E2E)
