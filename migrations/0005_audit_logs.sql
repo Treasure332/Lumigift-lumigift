@@ -1,5 +1,6 @@
 -- Migration: add audit logging for financial operations
 -- Issue #99: Implement audit logging for all financial operations
+-- Issue #649: Structured audit log for all admin actions
 
 CREATE TABLE IF NOT EXISTS audit_logs (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -30,6 +31,19 @@ CREATE OR REPLACE RULE audit_logs_no_delete AS
   ON DELETE TO audit_logs
   DO INSTEAD NOTHING;
 
-COMMENT ON TABLE audit_logs IS 'Append-only audit trail for financial operations. Retained for 7 years minimum for compliance.';
-COMMENT ON COLUMN audit_logs.event_type IS 'Type of financial event: gift_created, payment_received, gift_funded, gift_claimed, gift_cancelled';
-COMMENT ON COLUMN audit_logs.metadata IS 'Additional context: payment provider, transaction hashes, error details, etc.';
+-- Enforce immutability at the role level: the application role may only
+-- append (INSERT) and read (SELECT) audit logs. UPDATE and DELETE are revoked.
+-- The application role is expected to be named "app_user"; if the deployment
+-- uses a different role name, adjust or re-run the REVOKE statements for it.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_user') THEN
+    REVOKE UPDATE, DELETE, TRUNCATE ON audit_logs FROM app_user;
+    GRANT INSERT, SELECT ON audit_logs TO app_user;
+  END IF;
+END
+$$;
+
+COMMENT ON TABLE audit_logs IS 'Append-only audit trail for financial and admin operations. Retained for 2 years per docs/privacy-data-retention.md.';
+COMMENT ON COLUMN audit_logs.event_type IS 'Type of event: gift_created, payment_received, gift_funded, gift_claimed, gift_cancelled, admin_gift_moderation, admin_role_change, admin_status_override';
+COMMENT ON COLUMN audit_logs.metadata IS 'Additional context: payment provider, transaction hashes, error details, admin actor, action, resource type/id, etc.';

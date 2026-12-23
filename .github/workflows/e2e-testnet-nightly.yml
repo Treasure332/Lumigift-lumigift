@@ -1,0 +1,86 @@
+name: E2E Testnet (nightly)
+
+# Runs the @testnet-tagged full gift journey against live Stellar testnet.
+# Excluded from the default E2E run in ci.yml (playwright.config.ts grepInvert
+# applies unless E2E_TESTNET is set). Failures post to Slack.
+#
+# Required secrets:
+#   SLACK_WEBHOOK_URL            — webhook bound to the #ops channel
+#   TESTNET_SENDER_SESSION_TOKEN, TESTNET_RECIPIENT_SESSION_TOKEN
+#   TESTNET_RECIPIENT_PHONE, TESTNET_RECIPIENT_STELLAR_KEY
+#   USDC_ISSUER, CRON_SECRET, STELLAR_SERVER_SECRET_KEY, NEXTAUTH_SECRET,
+#   DATABASE_URL (testnet/test database only)
+
+on:
+  schedule:
+    - cron: "0 4 * * *" # 04:00 UTC daily
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-testnet-nightly
+  cancel-in-progress: false
+
+jobs:
+  testnet-journey:
+    name: Full gift journey (Stellar testnet)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      E2E_TESTNET: "1"
+      CI: true
+      NEXT_PUBLIC_APP_URL: http://localhost:3000
+      NEXT_PUBLIC_APP_NAME: Lumigift
+      NEXTAUTH_URL: http://localhost:3000
+      NEXTAUTH_SECRET: ${{ secrets.NEXTAUTH_SECRET }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      STELLAR_NETWORK: testnet
+      STELLAR_HORIZON_URL: https://horizon-testnet.stellar.org
+      STELLAR_NETWORK_PASSPHRASE: "Test SDF Network ; September 2015"
+      STELLAR_SERVER_SECRET_KEY: ${{ secrets.STELLAR_SERVER_SECRET_KEY }}
+      USDC_ISSUER: ${{ secrets.USDC_ISSUER }}
+      USDC_ASSET_CODE: USDC
+      CRON_SECRET: ${{ secrets.CRON_SECRET }}
+      TESTNET_SENDER_SESSION_TOKEN: ${{ secrets.TESTNET_SENDER_SESSION_TOKEN }}
+      TESTNET_RECIPIENT_SESSION_TOKEN: ${{ secrets.TESTNET_RECIPIENT_SESSION_TOKEN }}
+      TESTNET_RECIPIENT_PHONE: ${{ secrets.TESTNET_RECIPIENT_PHONE }}
+      TESTNET_RECIPIENT_STELLAR_KEY: ${{ secrets.TESTNET_RECIPIENT_STELLAR_KEY }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci --legacy-peer-deps
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: Build Next.js
+        run: npm run build
+
+      # playwright.config.ts starts `npm run start` automatically when CI=true.
+      - name: Run @testnet E2E tests
+        run: npx playwright test --grep @testnet --project=chromium
+
+      - name: Upload Playwright report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-testnet-report
+          path: playwright-report/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Notify Slack on failure
+        if: failure()
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: |
+          curl -sf -X POST -H 'Content-Type: application/json' \
+            -d "{\"text\":\":rotating_light: E2E testnet journey failed — ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}" \
+            "$SLACK_WEBHOOK_URL"

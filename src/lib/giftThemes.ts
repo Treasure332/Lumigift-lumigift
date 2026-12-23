@@ -16,6 +16,9 @@ export const GIFT_THEME_IDS = [
   "graduation",
   "wedding",
   "celebration",
+  "christmas",
+  "newbaby",
+  "thankyou",
 ] as const;
 
 export type GiftThemeId = (typeof GIFT_THEME_IDS)[number];
@@ -42,6 +45,9 @@ export const GIFT_THEMES: readonly GiftTheme[] = [
     label: "Celebration",
     fallback: "linear-gradient(135deg, #059669, #facc15)",
   },
+  { id: "christmas", label: "Christmas", fallback: "linear-gradient(135deg, #7f1d1d, #15803d)" },
+  { id: "newbaby", label: "New Baby", fallback: "linear-gradient(135deg, #bae6fd, #fbcfe8)" },
+  { id: "thankyou", label: "Thank You", fallback: "linear-gradient(135deg, #0d9488, #a3e635)" },
 ];
 
 const CLOUD_NAME = process.env.NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME ?? "lumigift";

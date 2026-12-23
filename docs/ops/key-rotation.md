@@ -21,9 +21,9 @@ In production the key **must** be stored in a secrets manager, not only in envir
 | ----------- | ---------------------------------------------------------------------- |
 | Local dev   | `.env.local` (never committed)                                         |
 | Staging     | Vercel environment variables (encrypted at rest)                       |
-| Production  | AWS Secrets Manager or HashiCorp Vault; injected as env var at runtime |
+| Production  | AWS Secrets Manager at `lumigift/prod/STELLAR_SERVER_SECRET_KEY`; injected at runtime |
 
-Never store the raw secret key in source code, CI logs, or unencrypted config files.
+Never store the raw secret key in source code, CI logs, or unencrypted config files. Do not put it in `.env` files for production. CI jobs that touch the vault must assume a short-lived OIDC role; static AWS access keys are not permitted.
 
 ## Rotation Procedure
 
@@ -72,12 +72,22 @@ stellar tx new set-options \
 
 Update `STELLAR_SERVER_SECRET_KEY` to the new secret key value in your secrets manager. Do **not** remove the old key yet.
 
+The secret is stored as the raw `S…` string (not JSON), at `lumigift/prod/STELLAR_SERVER_SECRET_KEY`. Never pass it as a literal argument, since it lands in shell history and the process list. Write it to a private temp file, upload, then delete the file:
+
 ```bash
-# AWS Secrets Manager example
-aws secretsmanager update-secret \
-  --secret-id lumigift/production/stellar-server-secret-key \
-  --secret-string '{"STELLAR_SERVER_SECRET_KEY":"<NEW_SECRET_KEY>"}'
+# AWS Secrets Manager example (paste the key at the hidden prompt; nothing is echoed)
+TMP_KEY_FILE="$(mktemp)"
+chmod 600 "$TMP_KEY_FILE"
+read -rs -p "New STELLAR_SERVER_SECRET_KEY: " NEW_KEY && echo
+printf '%s' "$NEW_KEY" > "$TMP_KEY_FILE"
+unset NEW_KEY
+aws secretsmanager put-secret-value \
+  --secret-id lumigift/prod/STELLAR_SERVER_SECRET_KEY \
+  --secret-string "file://$TMP_KEY_FILE"
+rm -f "$TMP_KEY_FILE"
 ```
+
+Then run `SECRETS_MANAGER_PREFIX=lumigift/prod npm run secrets:validate` and confirm it passes before deploying.
 
 ### Step 5 — Deploy and Verify
 

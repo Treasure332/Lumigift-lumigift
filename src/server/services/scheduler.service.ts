@@ -4,6 +4,7 @@ import { serverConfig } from "@/server/config";
 import { gifts, updateGiftStatus, isGiftUnlocked } from "./gift.service";
 import { incrementFunnelCounter } from "@/lib/metrics";
 import { runTtlKeeper } from "./ttl-keeper.service";
+import { recordInAppNotification } from "./in-app-notification.service";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
@@ -39,6 +40,7 @@ interface GiftRow {
   contract_id: string | null;
   sender_stellar_key: string | null;
   recipient_phone: string | null;
+  recipient_phone_hash: string | null;
   amount_usdc: string;
   grace_period_hours: number | null;
 }
@@ -76,7 +78,7 @@ export async function processExpiries(): Promise<void> {
     // in addition to the 365-day unclaimed cutoff.
     const { rows: pending } = await client.query<GiftRow>(
       `SELECT id, status, unlock_at, contract_id, sender_stellar_key, recipient_phone,
-              amount_usdc, grace_period_hours
+              recipient_phone_hash, amount_usdc, grace_period_hours
        FROM gifts
        WHERE status = 'unlocked'
          AND unlock_at <= $1
@@ -94,6 +96,14 @@ export async function processExpiries(): Promise<void> {
         );
         if (gift.recipient_phone) {
           await sendExpiryGraceReminder(gift.recipient_phone, gift.amount_usdc, refundDueAt);
+        }
+        if (gift.recipient_phone_hash) {
+          void recordInAppNotification(
+            { phoneHash: gift.recipient_phone_hash },
+            "gift_expiry_warning",
+            "A gift you received is about to expire. Claim it before the deadline.",
+            gift.id
+          );
         }
         console.log("[scheduler] gift entered expiry grace period", {
           giftId: gift.id,
