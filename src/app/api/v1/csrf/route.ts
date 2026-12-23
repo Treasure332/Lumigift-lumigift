@@ -3,7 +3,7 @@
  *
  * Issues a fresh CSRF token for the current session.
  *
- * - Sets an HttpOnly `csrf-token` cookie (not readable by JS)
+ * - Sets a Secure, SameSite=Strict `__Secure-csrf-token` cookie readable by JS
  * - Returns the token value in the response body so the frontend can store it
  *   in memory and attach it as the `x-csrf-token` header on mutations
  *

@@ -73,6 +73,14 @@ Out of scope:
 - Denial of service via resource exhaustion
 - Issues requiring physical access to a device
 
+## Penetration Testing
+
+- **OWASP Top 10 scope and coverage:** [`docs/security/owasp-top10-pentest-scope.md`](docs/security/owasp-top10-pentest-scope.md). Defines in-scope staging targets, out-of-scope Stellar mainnet, test accounts and the category-by-category test plan.
+- **Internal authenticated API pass (September 2026):** [`docs/security/pentest-2026-09.md`](docs/security/pentest-2026-09.md). Fixed findings are regression-tested. Staging re-verification is still pending.
+- **External pre-mainnet penetration test:** [`docs/security/external-pentest.md`](docs/security/external-pentest.md). The firm, testing window and executive summary are not yet filled in. The full report is held in the restricted security drive and is not published in this repository.
+
+Status: the external OWASP Top 10 test against staging has **not yet been run**. Launch is gated on all Critical and High findings being remediated and re-tested.
+
 ## Smart Contract Assurance
 
 The Soroban escrow contract (`contracts/escrow`) handles real-money USDC transactions and is subject to additional assurance activities:

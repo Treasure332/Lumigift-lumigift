@@ -6,6 +6,7 @@ import { trackReferralAtSignup } from "@/server/services/referral.service";
 import { createAuditLog } from "@/server/services/audit.service";
 import { createHash, randomUUID } from "crypto";
 import { registerSchema } from "@/types/schemas";
+import { normalizePhone } from "@/lib/phone";
 import type { ApiResponse } from "@/types";
 
 /** Directs the user to the login flow instead of registration. */
@@ -41,7 +42,14 @@ export const POST = withErrorHandler(
   withCsrf(async (req: NextRequest) => {
     const validation = await validateBody(req, registerSchema);
     if (!validation.success) return validation.response;
-    const { phone, displayName, invitationToken, referralCode } = validation.data;
+    const { phone: rawPhone, displayName, invitationToken, referralCode } = validation.data;
+    const phone = normalizePhone(rawPhone);
+    if (!phone) {
+      return NextResponse.json<ApiResponse<never>>(
+        { success: false, error: "Invalid phone number. Please provide a valid Nigerian phone number." },
+        { status: 400 }
+      );
+    }
     const phoneHash = hashPhone(phone);
 
     const { rows: existingUsers } = await pool.query(
@@ -55,14 +63,18 @@ export const POST = withErrorHandler(
       const invitation = await validateInvitationToken(invitationToken);
       if (!invitation) {
         return NextResponse.json<ApiResponse<never>>(
-          { success: false, error: "Invalid or expired invitation" },
+          { success: false, error: "Invalid or expired invitation", code: "INVALID_INVITATION" },
           { status: 400 }
         );
       }
 
       if (invitation.recipientPhone !== phone) {
         return NextResponse.json<ApiResponse<never>>(
-          { success: false, error: "Phone number does not match invitation" },
+          {
+            success: false,
+            error: "Phone number does not match invitation",
+            code: "INVITATION_PHONE_MISMATCH",
+          },
           { status: 400 }
         );
       }
@@ -83,7 +95,7 @@ export const POST = withErrorHandler(
       }
       console.error("[register] Error creating user:", error);
       return NextResponse.json<ApiResponse<never>>(
-        { success: false, error: "Failed to create user account" },
+        { success: false, error: "Failed to create user account", code: "INTERNAL_ERROR" },
         { status: 500 }
       );
     }

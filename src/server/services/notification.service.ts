@@ -23,6 +23,7 @@ import {
   sendGiftInvitation,
   sendGiftClaimedAlert,
   sendGiftFundedAlert,
+  sendGiftClaimReminder,
   sendAccountDeletionAlert,
 } from "@/lib/sms";
 
@@ -30,6 +31,7 @@ import {
 import {
   sendGiftReceivedEmail,
   sendUnlockReminderEmail,
+  sendGiftClaimReminderEmail,
   sendClaimConfirmationEmail,
   sendAccountDeletionEmail,
   sendDataExportReadyEmail,
@@ -94,6 +96,14 @@ export type SmsGiftFundedPayload = {
   amountUsdc: string;
 };
 
+export type SmsGiftClaimReminderPayload = {
+  type: "gift_claim_reminder";
+  phone: string;
+  giftId: string;
+  amountUsdc: string;
+  reminderNumber: 1 | 2;
+};
+
 export type SmsAccountDeletionScheduledPayload = {
   type: "account_deletion_scheduled";
   phone: string;
@@ -106,6 +116,7 @@ export type SmsPayload =
   | SmsGiftInvitationPayload
   | SmsGiftClaimedPayload
   | SmsGiftFundedPayload
+  | SmsGiftClaimReminderPayload
   | SmsAccountDeletionScheduledPayload;
 
 // Email payload variants
@@ -119,6 +130,14 @@ export type EmailUnlockReminderPayload = {
   type: "unlock_reminder";
   to: string;
   data: GiftEmailData;
+};
+
+export type EmailGiftClaimReminderPayload = {
+  type: "gift_claim_reminder";
+  to: string;
+  giftId: string;
+  amountUsdc: string;
+  reminderNumber: 1 | 2;
 };
 
 export type EmailClaimConfirmationPayload = {
@@ -142,6 +161,7 @@ export type EmailDataExportReadyPayload = {
 export type EmailPayload =
   | EmailGiftReceivedPayload
   | EmailUnlockReminderPayload
+  | EmailGiftClaimReminderPayload
   | EmailClaimConfirmationPayload
   | EmailAccountDeletionScheduledPayload
   | EmailDataExportReadyPayload;
@@ -239,6 +259,15 @@ async function dispatchSms(payload: SmsPayload): Promise<string | undefined> {
       await sendGiftFundedAlert(payload.phone, payload.amountUsdc);
       return undefined;
     }
+    case "gift_claim_reminder": {
+      await sendGiftClaimReminder(
+        payload.phone,
+        payload.giftId,
+        payload.amountUsdc,
+        payload.reminderNumber
+      );
+      return undefined;
+    }
     case "account_deletion_scheduled": {
       await sendAccountDeletionAlert(payload.phone, payload.cancelUrl);
       return undefined;
@@ -263,6 +292,14 @@ async function dispatchEmail(payload: EmailPayload): Promise<void> {
       return;
     case "unlock_reminder":
       await sendUnlockReminderEmail(payload.to, payload.data);
+      return;
+    case "gift_claim_reminder":
+      await sendGiftClaimReminderEmail(
+        payload.to,
+        payload.giftId,
+        payload.amountUsdc,
+        payload.reminderNumber
+      );
       return;
     case "claim_confirmation":
       await sendClaimConfirmationEmail(payload.to, payload.data);

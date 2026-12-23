@@ -3,9 +3,9 @@ import { withErrorHandler, rateLimit } from "@/server/middleware";
 import { requireAdmin } from "@/server/middleware/admin";
 import {
   adminListGifts,
-  logAdminAction,
   type AdminGiftPage,
 } from "@/server/services/admin-gift.service";
+import { createAuditLog } from "@/server/services/audit.service";
 import type { ApiResponse, GiftStatus } from "@/types";
 
 const DEFAULT_PAGE_SIZE = 25;
@@ -44,7 +44,7 @@ export const GET = withErrorHandler(async (req: NextRequest) => {
   const cursor = searchParams.get("cursor") || undefined;
   const includeDeleted = searchParams.get("includeDeleted") === "true";
 
-  const result = adminListGifts({
+  const filters = {
     search: searchParams.get("search") ?? undefined,
     status: (searchParams.get("status") as GiftStatus) ?? undefined,
     from: searchParams.get("from") ?? undefined,
@@ -54,9 +54,26 @@ export const GET = withErrorHandler(async (req: NextRequest) => {
     pageSize,
     limit: pageSize,
     includeDeleted,
-  });
+  };
 
-  logAdminAction(auth.userId, "list_gifts", "all");
+  const result = adminListGifts(filters);
+
+  await createAuditLog({
+    actor: auth.userId,
+    action: "list_gifts",
+    resourceType: "gift",
+    resourceId: "all",
+    metadata: {
+      search: filters.search ?? null,
+      status: filters.status ?? null,
+      from: filters.from ?? null,
+      to: filters.to ?? null,
+      cursor: filters.cursor ?? null,
+      page: filters.page ?? null,
+      pageSize: filters.pageSize,
+      includeDeleted: filters.includeDeleted,
+    },
+  });
 
   return NextResponse.json<ApiResponse<AdminGiftPage>>({ success: true, data: result });
 });

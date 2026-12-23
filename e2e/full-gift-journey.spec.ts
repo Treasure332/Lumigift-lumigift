@@ -18,7 +18,12 @@
  * deterministically in CI on every PR.
  */
 
-import { test, expect, type Page } from "@playwright/test";
+import {
+  test,
+  expect,
+  type APIRequestContext,
+  type Page,
+} from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { SendGiftPage } from "./pages/SendGiftPage";
 import { PaymentPage } from "./pages/PaymentPage";
@@ -405,4 +410,141 @@ test.describe("Full gift send and claim journey", () => {
       }
     );
   }
+});
+
+// ─── Live Stellar testnet journey ─────────────────────────────────────────────
+
+/**
+ * Live testnet variant: no route mocks. Every step hits the real API and the
+ * real Horizon testnet server. Excluded from the default run (see
+ * playwright.config.ts `grepInvert`) and executed nightly with E2E_TESTNET=1.
+ *
+ * Required env (nightly secrets): TESTNET_SENDER_SESSION_TOKEN,
+ * TESTNET_RECIPIENT_SESSION_TOKEN, TESTNET_RECIPIENT_PHONE,
+ * TESTNET_RECIPIENT_STELLAR_KEY, USDC_ISSUER, CRON_SECRET.
+ * Optional: TESTNET_SESSION_COOKIE_NAME (default `next-auth.session-token`),
+ * STELLAR_HORIZON_URL (default horizon-testnet).
+ */
+function requireEnv(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`Missing required env var ${name} for @testnet run`);
+  return value;
+}
+
+function sessionHeaders(tokenEnv: string): Record<string, string> {
+  const cookieName = process.env.TESTNET_SESSION_COOKIE_NAME ?? "next-auth.session-token";
+  return { cookie: `${cookieName}=${requireEnv(tokenEnv)}` };
+}
+
+async function usdcBalance(request: APIRequestContext, accountId: string): Promise<number> {
+  const horizon = process.env.STELLAR_HORIZON_URL ?? "https://horizon-testnet.stellar.org";
+  const res = await request.get(`${horizon}/accounts/${accountId}`);
+  expect(res.ok(), `Horizon lookup failed for ${accountId}`).toBeTruthy();
+  const body = (await res.json()) as {
+    balances: Array<{ asset_code?: string; asset_issuer?: string; balance: string }>;
+  };
+  const issuer = requireEnv("USDC_ISSUER");
+  const line = body.balances.find(
+    (b) => b.asset_code === "USDC" && b.asset_issuer === issuer
+  );
+  return line ? Number(line.balance) : 0;
+}
+
+async function pollUntil<T>(
+  check: () => Promise<T | null>,
+  label: string,
+  timeoutMs: number,
+  intervalMs = 5_000
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const value = await check();
+    if (value !== null) return value;
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+  throw new Error(`Timed out after ${timeoutMs}ms waiting for ${label}`);
+}
+
+test.describe("Full gift journey on Stellar testnet @testnet", () => {
+  // Stellar ledger closes (~5-6s each) plus cron cadence need headroom.
+  test.setTimeout(5 * 60_000);
+
+  test(
+    "send → lock → cron unlock → claim → USDC received @testnet",
+    { tag: "@testnet" },
+    async ({ request }) => {
+      const senderHeaders = sessionHeaders("TESTNET_SENDER_SESSION_TOKEN");
+      const recipientHeaders = sessionHeaders("TESTNET_RECIPIENT_SESSION_TOKEN");
+      const recipientKey = requireEnv("TESTNET_RECIPIENT_STELLAR_KEY");
+      const cronSecret = requireEnv("CRON_SECRET");
+
+      // ── 1. Sender creates a gift ─────────────────────────────────────────
+      const unlockAt = new Date(Date.now() + 60_000).toISOString();
+      const create = await request.post("/api/v1/gifts", {
+        headers: senderHeaders,
+        data: {
+          recipientName: "E2E Testnet Recipient",
+          recipientPhone: requireEnv("TESTNET_RECIPIENT_PHONE"),
+          currency: "USD",
+          amount: "1",
+          message: "E2E testnet gift",
+          unlockAt,
+        },
+      });
+      expect(create.status()).toBe(201);
+      const giftId = ((await create.json()) as { data: { id: string } }).data.id;
+
+      // ── 2. Sender starts payment ─────────────────────────────────────────
+      // NOTE: this test does not drive the provider checkout. The gift only
+      // reaches `locked` once the provider's test-mode payment completes and
+      // its webhook is delivered. Until that is automated, the lock poll below
+      // will time out.
+      const init = await request.post("/api/payments/initialize", {
+        headers: senderHeaders,
+        data: { giftId },
+      });
+      expect(init.ok()).toBeTruthy();
+
+      // ── 3. Gift moves to `locked` (webhook-driven) ───────────────────────
+      const giftUrl = `/api/v1/gifts/${giftId}`;
+      await pollUntil(
+        async () => {
+          const res = await request.get(giftUrl, { headers: senderHeaders });
+          const status = ((await res.json()) as { data?: { status?: string } }).data?.status;
+          return status === "locked" ? status : null;
+        },
+        "gift to reach locked",
+        90_000
+      );
+
+      // ── 4. Cron advances time / unlocks ──────────────────────────────────
+      await pollUntil(
+        async () => {
+          const cron = await request.get("/api/v1/cron/unlock", {
+            headers: { authorization: `Bearer ${cronSecret}` },
+          });
+          expect(cron.ok()).toBeTruthy();
+          const res = await request.get(giftUrl, { headers: senderHeaders });
+          const status = ((await res.json()) as { data?: { status?: string } }).data?.status;
+          return status === "unlocked" ? status : null;
+        },
+        "cron to unlock gift",
+        120_000
+      );
+
+      // ── 5. Recipient claims ──────────────────────────────────────────────
+      const balanceBefore = await usdcBalance(request, recipientKey);
+      const claim = await request.post(`${giftUrl}/claim`, { headers: recipientHeaders });
+      expect(claim.ok()).toBeTruthy();
+      const { txHash } = (await claim.json()) as { txHash?: string };
+      expect(txHash).toBeTruthy();
+
+      // ── 6. USDC lands in the recipient's wallet ──────────────────────────
+      await pollUntil(
+        async () => ((await usdcBalance(request, recipientKey)) > balanceBefore ? true : null),
+        "USDC to arrive in recipient wallet",
+        60_000
+      );
+    }
+  );
 });
