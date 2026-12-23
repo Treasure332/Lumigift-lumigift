@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import pool from "@/lib/db";
 import { withErrorHandler, withCsrf, validateBody } from "@/server/middleware";
 import { validateInvitationToken, acceptInvitation } from "@/server/services/invitation.service";
+import { trackReferralAtSignup } from "@/server/services/referral.service";
 import { createAuditLog } from "@/server/services/audit.service";
 import { createHash, randomUUID } from "crypto";
 import { registerSchema } from "@/types/schemas";
@@ -41,7 +42,7 @@ export const POST = withErrorHandler(
   withCsrf(async (req: NextRequest) => {
     const validation = await validateBody(req, registerSchema);
     if (!validation.success) return validation.response;
-    const { phone: rawPhone, displayName, invitationToken } = validation.data;
+    const { phone: rawPhone, displayName, invitationToken, referralCode } = validation.data;
     const phone = normalizePhone(rawPhone);
     if (!phone) {
       return NextResponse.json<ApiResponse<never>>(
@@ -100,6 +101,21 @@ export const POST = withErrorHandler(
     }
 
     if (invitationId) await acceptInvitation(invitationId);
+
+    if (referralCode) {
+      try {
+        await trackReferralAtSignup({
+          refereeId: userId,
+          referralCode,
+          signupIp: req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || undefined,
+          signupUserAgent: req.headers.get("user-agent") ?? undefined,
+          refereeName: displayName,
+        });
+      } catch (error) {
+        // Referral attribution must never block account creation.
+        console.error("[register] Failed to track referral:", error);
+      }
+    }
 
     return NextResponse.json<ApiResponse<{ userId: string; phone: string }>>(
       { success: true, data: { userId, phone } },
