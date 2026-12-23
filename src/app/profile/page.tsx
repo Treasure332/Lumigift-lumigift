@@ -4,6 +4,7 @@ import { useState, useCallback, useId } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAuthGuard } from "@/hooks/useAuthGuard";
 import type { ApiResponse } from "@/types";
+import { formatUSDC } from "@/lib/currency";
 import styles from "./page.module.css";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -24,6 +25,12 @@ interface NotificationPreferenceEntry {
 interface UserMeResponse {
   user: UserProfile;
   notificationPreferences: NotificationPreferenceEntry[];
+}
+
+interface UserStats {
+  giftsSent: number;
+  totalUsdcGifted: string;
+  memberSince: string;
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -62,6 +69,14 @@ async function fetchMe(): Promise<UserMeResponse> {
   const json: ApiResponse<UserMeResponse> = await res.json();
   if (!json.success)
     throw new Error((json as { error?: string }).error ?? "Failed to load profile");
+  return json.data;
+}
+
+async function fetchUserStats(): Promise<UserStats> {
+  const res = await fetch("/api/v1/users/me/stats");
+  const json: ApiResponse<UserStats> = await res.json();
+  if (!json.success)
+    throw new Error((json as { error?: string }).error ?? "Failed to load profile stats");
   return json.data;
 }
 
@@ -185,6 +200,17 @@ export default function ProfilePage() {
   const { data, status, error, refetch } = useQuery<UserMeResponse, Error>({
     queryKey: ["users", "me"],
     queryFn: fetchMe,
+    enabled: authStatus === "authenticated",
+  });
+
+  const {
+    data: stats,
+    status: statsStatus,
+    error: statsError,
+    refetch: refetchStats,
+  } = useQuery<UserStats, Error>({
+    queryKey: ["users", "me", "stats"],
+    queryFn: fetchUserStats,
     enabled: authStatus === "authenticated",
   });
 
@@ -328,6 +354,50 @@ export default function ProfilePage() {
               </div>
             )}
           </dl>
+        </section>
+
+        <section className={styles.section} aria-labelledby="profile-stats-heading">
+          <h2 className={styles.sectionTitle} id="profile-stats-heading">
+            Your giving stats
+          </h2>
+          {statsStatus === "pending" && (
+            <p role="status" aria-live="polite">
+              Loading your giving stats…
+            </p>
+          )}
+          {statsStatus === "error" && (
+            <div className={styles.statsError} role="alert">
+              <p>{statsError?.message ?? "Failed to load your giving stats."}</p>
+              <button className="btn btn--secondary" onClick={() => refetchStats()}>
+                Retry
+              </button>
+            </div>
+          )}
+          {statsStatus === "success" && stats && (
+            <dl className={styles.statsGrid}>
+              <div className={styles.statCard}>
+                <dt className={styles.statLabel}>Gifts sent</dt>
+                <dd className={styles.statValue}>{stats.giftsSent.toLocaleString()}</dd>
+              </div>
+              <div className={styles.statCard}>
+                <dt className={styles.statLabel}>Total USDC gifted</dt>
+                <dd className={styles.statValue}>{formatUSDC(stats.totalUsdcGifted)}</dd>
+              </div>
+              <div className={styles.statCard}>
+                <dt className={styles.statLabel}>Member since</dt>
+                <dd className={styles.statValue}>
+                  <time dateTime={stats.memberSince}>
+                    {new Intl.DateTimeFormat(undefined, {
+                      year: "numeric",
+                      month: "long",
+                      day: "numeric",
+                      timeZone: "UTC",
+                    }).format(new Date(stats.memberSince))}
+                  </time>
+                </dd>
+              </div>
+            </dl>
+          )}
         </section>
 
         {/* ── Notification preferences ─────────────────────────────────────── */}

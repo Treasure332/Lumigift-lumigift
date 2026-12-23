@@ -18,8 +18,13 @@ export const fulfilWishlistSchema = z.strictObject({
   message: createGiftSchema.shape.message,
 });
 
+export const setWishlistVisibilitySchema = z.strictObject({
+  isPublic: z.boolean(),
+});
+
 export type CreateWishlistInput = z.infer<typeof createWishlistSchema>;
 export type FulfilWishlistInput = z.infer<typeof fulfilWishlistSchema>;
+export type SetWishlistVisibilityInput = z.infer<typeof setWishlistVisibilitySchema>;
 
 /** Public view of a wish — the recipient's phone number is never exposed. */
 export interface Wishlist {
@@ -30,7 +35,9 @@ export interface Wishlist {
   unlockAt: string;
   status: "open" | "fulfilled";
   fulfilledAt: string | null;
-  shareUrl: string;
+  isPublic: boolean;
+  /** `null` while the wish is private, so no usable link is ever advertised. */
+  shareUrl: string | null;
 }
 
 interface WishlistRow {
@@ -43,6 +50,11 @@ interface WishlistRow {
   unlock_at: Date;
   status: "open" | "fulfilled";
   fulfilled_at: Date | null;
+  is_public: boolean;
+}
+
+function newSlug(): string {
+  return randomBytes(9).toString("base64url");
 }
 
 export function wishlistShareUrl(slug: string): string {
@@ -58,7 +70,8 @@ function toWishlist(row: WishlistRow): Wishlist {
     unlockAt: new Date(row.unlock_at).toISOString(),
     status: row.status,
     fulfilledAt: row.fulfilled_at ? new Date(row.fulfilled_at).toISOString() : null,
-    shareUrl: wishlistShareUrl(row.slug),
+    isPublic: row.is_public,
+    shareUrl: row.is_public ? wishlistShareUrl(row.slug) : null,
   };
 }
 
@@ -71,11 +84,10 @@ export async function createWishlist(
   ownerId: string,
   input: CreateWishlistInput
 ): Promise<Wishlist> {
-  const slug = randomBytes(9).toString("base64url");
   const { rows } = await pool.query<WishlistRow>(
     "INSERT INTO wishlists (slug, owner_id, title, recipient_name, recipient_phone, target_amount_ngn, unlock_at) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *",
     [
-      slug,
+      newSlug(),
       ownerId,
       input.title,
       input.recipientName,
@@ -87,9 +99,41 @@ export async function createWishlist(
   return toWishlist(rows[0]);
 }
 
-/** Returns the public view of a wish, or `null` if it does not exist. */
+/**
+ * Returns the public view of a published wish, or `null` if it does not exist
+ * or is private (never published, or the link was revoked).
+ */
 export async function getWishlist(slug: string): Promise<Wishlist | null> {
-  const { rows } = await pool.query<WishlistRow>("SELECT * FROM wishlists WHERE slug = $1", [slug]);
+  const { rows } = await pool.query<WishlistRow>(
+    "SELECT * FROM wishlists WHERE slug = $1 AND is_public = TRUE",
+    [slug]
+  );
+  return rows[0] ? toWishlist(rows[0]) : null;
+}
+
+/**
+ * Publishes or revokes a wish owned by `ownerId`.
+ *
+ * Publishing generates a fresh slug unless the wish is already public, so
+ * repeated publishes keep the same link. Revoking rotates the slug, so the old
+ * link can never resolve again.
+ *
+ * @returns The updated wish (with the new slug), or `null` if the slug is not
+ *   owned by `ownerId`.
+ */
+export async function setWishlistVisibility(
+  slug: string,
+  ownerId: string,
+  input: SetWishlistVisibilityInput
+): Promise<Wishlist | null> {
+  const { rows } = await pool.query<WishlistRow>(
+    `UPDATE wishlists
+        SET is_public = $3,
+            slug = CASE WHEN $3 AND is_public THEN slug ELSE $4 END
+      WHERE slug = $1 AND owner_id = $2
+      RETURNING *`,
+    [slug, ownerId, input.isPublic, newSlug()]
+  );
   return rows[0] ? toWishlist(rows[0]) : null;
 }
 
@@ -109,7 +153,7 @@ export async function fulfilWishlist(
   try {
     await client.query("BEGIN");
     const { rows } = await client.query<WishlistRow>(
-      "SELECT * FROM wishlists WHERE slug = $1 AND status = 'open' FOR UPDATE",
+      "SELECT * FROM wishlists WHERE slug = $1 AND status = 'open' AND is_public = TRUE FOR UPDATE",
       [slug]
     );
     const wish = rows[0];

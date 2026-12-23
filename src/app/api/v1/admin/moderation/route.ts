@@ -9,6 +9,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { withErrorHandler, AppError, ERROR_CODES } from "@/server/middleware";
 import { requireAdmin } from "@/server/middleware/admin";
 import { getModerationQueue, resolveReport } from "@/server/services/moderation.service";
+import { createAuditLog } from "@/server/services/audit.service";
 import type { ApiResponse, MessageReport, ModerationAction } from "@/types";
 
 /** Returns all pending and resolved reports sorted newest-first (admin only). */
@@ -47,6 +48,18 @@ export const POST = withErrorHandler(async (req: NextRequest) => {
   if (!resolved) {
     throw new AppError(ERROR_CODES.GIFT_NOT_FOUND, "Report not found", 404);
   }
+
+  await createAuditLog({
+    actor: auth.userId,
+    action: "moderation_resolve",
+    resourceType: "message_report",
+    resourceId: body.reportId,
+    metadata: {
+      moderationAction: body.action,
+      giftId: resolved.giftId,
+      messageId: resolved.messageId,
+    },
+  });
 
   return NextResponse.json<ApiResponse<MessageReport>>({ success: true, data: resolved });
 });

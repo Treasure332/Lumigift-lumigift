@@ -4,10 +4,9 @@
  * Strategy: Double-Submit Cookie pattern with HMAC signing.
  *
  * 1. Server generates a token: HMAC-SHA256(sessionId | timestamp, CSRF_SECRET)
- * 2. Token is stored in an HttpOnly cookie (`csrf-token`) so JS cannot read it.
- * 3. The raw token value is also returned in the API response body so the
- *    frontend can store it in memory and send it as the `x-csrf-token` header.
- * 4. On mutation requests the server compares the header value against the
+ * 2. Token is stored in a Secure, browser-readable cookie and returned in the
+ *    API response body so the frontend can send it as the `x-csrf-token` header.
+ * 3. On mutation requests the server compares the header value against the
  *    cookie value using a timing-safe comparison.
  *
  * Webhook routes (Paystack, Stripe) and cron routes are excluded — they use
@@ -16,11 +15,11 @@
 
 import { createHmac, timingSafeEqual, randomBytes } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
+import { CSRF_COOKIE_NAME, CSRF_COOKIE_OPTIONS } from "@/lib/auth-cookies";
 import type { ApiError } from "@/types";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
-const COOKIE_NAME = "csrf-token";
 const HEADER_NAME = "x-csrf-token";
 /** Token lifetime: 24 hours */
 const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
@@ -78,17 +77,12 @@ export function verifyCsrfToken(token: string): boolean {
 }
 
 /**
- * Attach the CSRF token cookie to a response.
- * The cookie is HttpOnly so it cannot be read by JavaScript — the token value
- * must be delivered separately via the response body.
+ * Attach a Secure, browser-readable CSRF token cookie to a response.
+ * The token is also returned in the response body for the in-memory header.
  */
 export function setCsrfCookie(res: NextResponse, token: string): void {
-  const isProd = process.env.NODE_ENV === "production";
-  res.cookies.set(COOKIE_NAME, token, {
-    httpOnly: true,
-    sameSite: "strict",
-    secure: isProd,
-    path: "/",
+  res.cookies.set(CSRF_COOKIE_NAME, token, {
+    ...CSRF_COOKIE_OPTIONS,
     maxAge: TOKEN_TTL_MS / 1000, // seconds
   });
 }
@@ -117,7 +111,7 @@ export function withCsrf(handler: Handler): Handler {
     }
 
     const headerToken = req.headers.get(HEADER_NAME);
-    const cookieToken = req.cookies.get(COOKIE_NAME)?.value;
+    const cookieToken = req.cookies.get(CSRF_COOKIE_NAME)?.value;
 
     if (!headerToken || !cookieToken) {
       return NextResponse.json<ApiError>(

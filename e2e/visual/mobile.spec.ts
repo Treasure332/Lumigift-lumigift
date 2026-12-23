@@ -19,7 +19,7 @@
  * - All timestamps come from VISUAL_SEED_EPOCH (2024-01-15T10:00:00Z) — never use Date.now().
  * - Authenticated pages mock the NextAuth session and gift API routes.
  * - Snapshots are stored in e2e/visual/__snapshots__/ (same dir as desktop snapshots).
- * - CI fails on pixel diff > 0.5 % (maxDiffPixelRatio: 0.005).
+ * - CI fails on pixel diff > 0.1 % (maxDiffPixelRatio: 0.001, set in playwright.visual.config.ts).
  *
  * UPDATE SNAPSHOTS
  * ────────────────

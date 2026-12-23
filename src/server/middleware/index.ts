@@ -111,7 +111,12 @@ export function withErrorHandler(handler: Handler): Handler {
           // requestId in the body lets clients report issues by quoting one ID
           requestId,
         } as ApiError & { requestId: string },
-        { status: mapped.status }
+        {
+          status: mapped.status,
+          ...(mapped.retryAfterSeconds !== undefined
+            ? { headers: { "Retry-After": String(mapped.retryAfterSeconds) } }
+            : {}),
+        }
       );
       if (mapped.code === ERROR_CODES.QUERY_TIMEOUT) {
         res.headers.set("Retry-After", String(QUERY_TIMEOUT_RETRY_AFTER_SECONDS));

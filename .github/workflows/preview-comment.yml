@@ -1,0 +1,145 @@
+# Issue #668: Post Vercel preview URL + Lighthouse summary to PRs
+#
+# Relies on the Vercel GitHub integration, which creates a preview deployment
+# for every PR commit and reports it via the GitHub Deployments API.
+#
+# The comment is identified by a hidden marker, so each push updates it in place,
+# and it is deleted when the PR is closed (merged or not).
+#
+# Fork PRs are skipped: their GITHUB_TOKEN is read-only and cannot comment.
+
+name: Preview Comment
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+concurrency:
+  group: preview-comment-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+  deployments: read
+
+jobs:
+  # ── Remove the comment once the PR is merged or closed ──────────────────────
+  cleanup:
+    name: Remove preview comment
+    runs-on: ubuntu-latest
+    if: github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - name: Delete preview comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          COMMENT_IDS="$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments" \
+            --jq '.[] | select(.body | contains("<!-- lumigift-preview-comment -->")) | .id')"
+          for id in ${COMMENT_IDS}; do
+            gh api -X DELETE "repos/${REPO}/issues/comments/${id}"
+            echo "Deleted preview comment ${id}"
+          done
+
+  # ── Post or update the preview comment ──────────────────────────────────────
+  comment:
+    name: Post preview URL and Lighthouse scores
+    runs-on: ubuntu-latest
+    if: github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 20
+
+      - name: Wait for Vercel preview deployment
+        id: preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -uo pipefail
+          # Vercel reports the preview URL as a success deployment status.
+          # Poll for up to ~10 minutes while the build finishes.
+          for attempt in $(seq 1 40); do
+            URL="$(gh api "repos/${REPO}/deployments?sha=${SHA}&per_page=20" --jq '.[].statuses_url' \
+              | while read -r statuses_url; do
+                  gh api "${statuses_url}" \
+                    --jq '[.[] | select(.state == "success" and (.environment_url // "" | test("vercel\\.app"))) | .environment_url][0] // empty'
+                done \
+              | head -n 1)"
+            if [ -n "${URL}" ]; then
+              echo "url=${URL}" >> "$GITHUB_OUTPUT"
+              echo "Found preview: ${URL}"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "No Vercel preview URL found for ${SHA} after 10 minutes."
+          exit 1
+
+      - name: Run Lighthouse against preview
+        id: lighthouse
+        continue-on-error: true
+        env:
+          PREVIEW_URL: ${{ steps.preview.outputs.url }}
+        run: |
+          set -uo pipefail
+          npm install -g lighthouse@12.2.1 --silent
+          lighthouse "${PREVIEW_URL}" \
+            --only-categories=performance,accessibility,best-practices \
+            --output=json --output-path=lighthouse.json \
+            --chrome-flags="--headless=new --no-sandbox" --quiet
+          STATUS=$?
+          if [ "${STATUS}" -ne 0 ] || [ ! -s lighthouse.json ]; then
+            echo "Lighthouse run failed"
+            exit 1
+          fi
+          for cat in performance accessibility best-practices; do
+            SCORE="$(jq -r ".categories[\"${cat}\"].score * 100 | round" lighthouse.json)"
+            echo "${cat}=${SCORE:-n/a}" >> "$GITHUB_OUTPUT"
+          done
+
+      - name: Upsert PR comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PREVIEW_URL: ${{ steps.preview.outputs.url }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          PERF: ${{ steps.lighthouse.outputs.performance }}
+          A11Y: ${{ steps.lighthouse.outputs.accessibility }}
+          BP: ${{ steps.lighthouse.outputs.best-practices }}
+        run: |
+          set -euo pipefail
+          MARKER="<!-- lumigift-preview-comment -->"
+          {
+            echo "${MARKER}"
+            echo "## 🔍 Preview deployment"
+            echo
+            echo "**Preview URL:** ${PREVIEW_URL}"
+            echo
+            echo "| Lighthouse | Score |"
+            echo "|---|---|"
+            echo "| Performance | ${PERF:-n/a} |"
+            echo "| Accessibility | ${A11Y:-n/a} |"
+            echo "| Best practices | ${BP:-n/a} |"
+            echo
+            echo "Commit: \`${SHA:0:7}\`"
+          } > preview-comment.md
+
+          EXISTING_ID="$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments" \
+            --jq ".[] | select(.body | contains(\"${MARKER}\")) | .id" | head -n 1)"
+
+          if [ -n "${EXISTING_ID}" ]; then
+            gh api -X PATCH "repos/${REPO}/issues/comments/${EXISTING_ID}" \
+              -F body=@preview-comment.md > /dev/null
+            echo "Updated comment ${EXISTING_ID}"
+          else
+            gh pr comment "${PR_NUMBER}" --body-file preview-comment.md
+          fi

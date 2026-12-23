@@ -11,6 +11,12 @@
 import pool from "@/lib/db";
 import { sendOccasionReminder } from "@/lib/sms";
 import { sendOccasionReminderEmail } from "@/lib/email";
+import { GIFT_TEMPLATES, type GiftTemplate } from "@/lib/giftTemplates";
+
+/** Occasion catalogue with message templates and default theme ids (issue #697). */
+export function getOccasionTemplates(): GiftTemplate[] {
+  return GIFT_TEMPLATES;
+}
 
 /** Days-before-occasion windows a reminder is sent for (issue #519). */
 export const REMINDER_LEAD_DAYS_WINDOWS = [7, 1] as const;

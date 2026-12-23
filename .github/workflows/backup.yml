@@ -72,6 +72,7 @@ jobs:
             --file="$LOCAL_PATH"
 
           DUMP_SIZE=$(du -sh "$LOCAL_PATH" | cut -f1)
+          DUMP_SHA256=$(sha256sum "$LOCAL_PATH" | cut -d' ' -f1)
           echo "Dump size: ${DUMP_SIZE}"
           echo "dump_size=${DUMP_SIZE}" >> "$GITHUB_OUTPUT"
           echo "s3_key=${S3_KEY}"       >> "$GITHUB_OUTPUT"
@@ -80,6 +81,7 @@ jobs:
           echo "Uploading to s3://${S3_BUCKET}/${S3_KEY} with SSE-KMS"
           aws s3 cp "$LOCAL_PATH" "s3://${S3_BUCKET}/${S3_KEY}" \
             --sse aws:kms \
+            --metadata "sha256=${DUMP_SHA256}" \
             --no-progress
 
           # Verify the object exists and matches expected size
@@ -156,6 +158,20 @@ jobs:
           aws s3 cp "s3://${S3_BUCKET}/${LATEST_KEY}" /tmp/restore.dump \
             --no-progress
 
+          # Integrity check: downloaded bytes must match the SHA-256 recorded at upload
+          EXPECTED_SHA256=$(aws s3api head-object \
+            --bucket "$S3_BUCKET" \
+            --key "$LATEST_KEY" \
+            --query "Metadata.sha256" \
+            --output text)
+          ACTUAL_SHA256=$(sha256sum /tmp/restore.dump | cut -d' ' -f1)
+          if [ "$EXPECTED_SHA256" != "$ACTUAL_SHA256" ]; then
+            echo "ERROR: checksum mismatch (expected ${EXPECTED_SHA256}, got ${ACTUAL_SHA256})"
+            exit 1
+          fi
+          echo "Checksum verified: ${ACTUAL_SHA256}"
+          echo "backup_sha256=${ACTUAL_SHA256}" >> "$GITHUB_ENV"
+
       - name: Start ephemeral PostgreSQL for drill
         run: |
           docker run -d \
@@ -197,7 +213,18 @@ jobs:
             exit 1
           fi
 
-          # Log latest record timestamp to confirm RPO
+          # Row-count integrity checks on critical tables
+          for TABLE in gifts users; do
+            COUNT=$(psql "$DRILL_URL" -tAc "SELECT COUNT(*) FROM ${TABLE};" 2>/dev/null || echo "missing")
+            echo "Row count ${TABLE}: ${COUNT}"
+            if [ "$COUNT" = "missing" ]; then
+              echo "ERROR: table ${TABLE} missing from restored DB"
+              exit 1
+            fi
+          done
+
+          # Log latest record timestamp; the dump is taken daily, so this is the
+          # RPO of the pg_dump path (RDS PITR is the <= 1h RPO mechanism)
           LATEST=$(psql "$DRILL_URL" -tAc "SELECT MAX(created_at) FROM gifts;")
           echo "Latest gift created_at: ${LATEST}"
 
