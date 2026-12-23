@@ -12,7 +12,88 @@ jobs:
   release-please:
     name: Release Please
     runs-on: ubuntu-latest
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      version: ${{ steps.release.outputs.version }}
     steps:
-      - uses: googleapis/release-please-action@a02a9fd9c745eb84acab628da2d5b7a24f86a603 # v5
+      - id: release
+        uses: googleapis/release-please-action@a02a9fd9c745eb84acab628da2d5b7a24f86a603 # v5
         with:
           release-type: node
+
+  sbom:
+    name: Generate and Publish SBOM
+    needs: release-please
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write # keyless cosign signing of SBOM blobs
+    outputs:
+      spdx_path: ${{ steps.sbom.outputs.spdx_path }}
+      cyclonedx_path: ${{ steps.sbom.outputs.cyclonedx_path }}
+      image_ref: ${{ steps.image.outputs.image_ref }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve image reference
+        id: image
+        run: |
+          IMAGE_REF="${{ vars.DOCKER_IMAGE || format('{0}/{1}', github.repository_owner, github.event.repository.name) }}:${{ needs.release-please.outputs.tag_name }}"
+          echo "image_ref=${IMAGE_REF}" >> "$GITHUB_OUTPUT"
+
+      - name: Build release image
+        run: docker build -t lumigift-app:latest --target runner .
+
+      - name: Install Syft
+        uses: anchore/sbom-action/download-syft@v0
+
+      - name: Install Grype
+        uses: anchore/sbom-action/download-grype@v0
+
+      - name: Generate SBOMs (npm run docker:sbom)
+        id: sbom
+        run: |
+          npm run docker:sbom
+          echo "spdx_path=lumigift-sbom.spdx.json" >> "$GITHUB_OUTPUT"
+          echo "cyclonedx_path=lumigift-sbom.cdx.json" >> "$GITHUB_OUTPUT"
+
+      - name: Fail release on CRITICAL vulnerabilities (grype)
+        run: grype "sbom:${{ steps.sbom.outputs.spdx_path }}" --fail-on critical
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@dc72c7d5c4d10cd6bcb8cf6e3fd625a9e5e537da # v3.7.0
+
+      - name: Sign SBOMs (keyless)
+        run: |
+          for SBOM in "${{ steps.sbom.outputs.spdx_path }}" "${{ steps.sbom.outputs.cyclonedx_path }}"; do
+            cosign sign-blob --yes --bundle "${SBOM}.sigstore.json" "${SBOM}"
+          done
+
+      - name: Upload SBOMs and signatures as release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.release-please.outputs.tag_name }}
+          files: |
+            ${{ steps.sbom.outputs.spdx_path }}
+            ${{ steps.sbom.outputs.cyclonedx_path }}
+            ${{ steps.sbom.outputs.spdx_path }}.sigstore.json
+            ${{ steps.sbom.outputs.cyclonedx_path }}.sigstore.json
+
+  cosign-sign:
+    name: Sign Image and Attest SBOM
+    needs: [release-please, sbom]
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    permissions:
+      contents: write
+      id-token: write
+      packages: write
+    uses: ./.github/workflows/cosign-sign.yml
+    with:
+      image_ref: ${{ needs.sbom.outputs.image_ref }}
+      tag_name: ${{ needs.release-please.outputs.tag_name }}
+      spdx_path: ${{ needs.sbom.outputs.spdx_path }}
+      cyclonedx_path: ${{ needs.sbom.outputs.cyclonedx_path }}
+    secrets: inherit

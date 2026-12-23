@@ -16,6 +16,8 @@ export interface GiftEmailData {
   amountNgn?: number;
   unlockAt?: Date;
   message?: string;
+  /** JWT claim token — when present the email includes a deep-link CTA (issue #701). */
+  claimToken?: string;
 }
 
 function baseTemplate(title: string, body: string): string {
@@ -50,6 +52,11 @@ function baseTemplate(title: string, body: string): string {
 }
 
 export async function sendGiftReceivedEmail(to: string, data: GiftEmailData): Promise<void> {
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? "https://lumigift.com";
+  const claimUrl = data.claimToken
+    ? `${appUrl}/claim?token=${encodeURIComponent(data.claimToken)}`
+    : null;
+
   const body = `
     <p>Hi ${data.recipientName},</p>
     <p>You've received a time-locked gift${data.senderName ? ` from <strong>${data.senderName}</strong>` : ""}! 🎉</p>
@@ -58,6 +65,12 @@ export async function sendGiftReceivedEmail(to: string, data: GiftEmailData): Pr
       <p class="value">${data.unlockAt ? data.unlockAt.toLocaleDateString("en-NG", { dateStyle: "long" }) : "a surprise date"}</p>
     </div>
     <p>The gift amount and any personal message will be revealed when it unlocks. Stay tuned!</p>
+    ${
+      claimUrl
+        ? `<p style="text-align:center;margin-top:24px"><a class="btn" href="${claimUrl}">View Your Gift</a></p>
+           <p style="font-size:12px;color:#9898b0;text-align:center;margin-top:8px">Or copy this link: ${claimUrl}</p>`
+        : ""
+    }
   `;
   await getResend().emails.send({
     from: FROM,
@@ -84,6 +97,71 @@ export async function sendUnlockReminderEmail(to: string, data: GiftEmailData): 
   });
 }
 
+export async function sendGiftClaimReminderEmail(
+  to: string,
+  giftId: string,
+  amountUsdc: string,
+  reminderNumber: 1 | 2
+): Promise<void> {
+  const claimLink = `${process.env.NEXT_PUBLIC_APP_URL ?? "https://lumigift.com"}/gifts/${encodeURIComponent(giftId)}`;
+  const title =
+    reminderNumber === 1
+      ? "Your Lumigift is waiting to be claimed"
+      : "Second reminder: claim your Lumigift";
+  const body = `
+    <p>Your ${amountUsdc} USDC Lumigift has unlocked and is still waiting to be claimed.</p>
+    ${reminderNumber === 2 ? "<p>This is your second reminder to claim your gift.</p>" : ""}
+    <a class="btn" href="${claimLink}">Claim Your Gift</a>
+  `;
+  await getResend().emails.send({
+    from: FROM,
+    to,
+    subject: title,
+    html: baseTemplate(title, body),
+  });
+}
+
+/**
+ * Sent when a user requests account deletion (Issue #516). Gives them a
+ * reactivation link that cancels the scheduled deletion within the 30-day
+ * grace period.
+ */
+export async function sendAccountDeletionEmail(to: string, cancelUrl: string): Promise<void> {
+  const body = `
+    <p>We're sorry to see you go.</p>
+    <p>Your Lumigift account is scheduled for permanent deletion in 30 days.
+    Until then your data is untouched — change your mind any time by clicking
+    the link below.</p>
+    <p><a class="btn" href="${cancelUrl}">Cancel account deletion</a></p>
+    <p>If you didn't request this, click the link above immediately to keep
+    your account.</p>
+  `;
+  await getResend().emails.send({
+    from: FROM,
+    to,
+    subject: "Your Lumigift account is scheduled for deletion",
+    html: baseTemplate("Account deletion scheduled", body),
+  });
+}
+
+/**
+ * Sent when a GDPR/NDPR data export job is ready to download (Issue #515).
+ * The link expires in 1 hour, matching NDPR's "secure, time-bound" guidance.
+ */
+export async function sendDataExportReadyEmail(to: string, downloadUrl: string): Promise<void> {
+  const body = `
+    <p>Your Lumigift data export is ready.</p>
+    <p>For security, this link expires in 1 hour and can only be used once.</p>
+    <p><a class="btn" href="${downloadUrl}">Download your data</a></p>
+  `;
+  await getResend().emails.send({
+    from: FROM,
+    to,
+    subject: "Your Lumigift data export is ready",
+    html: baseTemplate("Your data export is ready", body),
+  });
+}
+
 export async function sendClaimConfirmationEmail(to: string, data: GiftEmailData): Promise<void> {
   const body = `
     <p>Hi ${data.recipientName},</p>
@@ -96,5 +174,34 @@ export async function sendClaimConfirmationEmail(to: string, data: GiftEmailData
     to,
     subject: "✅ Lumigift claimed successfully",
     html: baseTemplate("Lumigift claimed!", body),
+  });
+}
+
+export interface ReferralCreditEmailData {
+  referrerName: string;
+  rewardAmountNgn: number;
+  referredName?: string;
+}
+
+export async function sendReferralCreditEmail(
+  to: string,
+  data: ReferralCreditEmailData
+): Promise<void> {
+  const body = `
+    <p>Hi ${data.referrerName},</p>
+    <p>Great news — your referral reward has been credited! 🎉</p>
+    <p>${data.referredName ? `<strong>${data.referredName}</strong>` : "Someone you referred"} just funded their first Lumigift, so your reward is now in your account.</p>
+    <div class="highlight">
+      <p class="label">Reward Credited</p>
+      <p class="value">₦${data.rewardAmountNgn.toLocaleString("en-NG")}</p>
+    </div>
+    <p>Thank you for spreading the joy of gifting. Keep referring friends to earn more rewards!</p>
+    <a class="btn" href="${process.env.NEXT_PUBLIC_APP_URL ?? "https://lumigift.com"}/dashboard">View Your Rewards</a>
+  `;
+  await getResend().emails.send({
+    from: FROM,
+    to,
+    subject: "🎉 Your Lumigift referral reward has been credited!",
+    html: baseTemplate("Referral reward credited!", body),
   });
 }

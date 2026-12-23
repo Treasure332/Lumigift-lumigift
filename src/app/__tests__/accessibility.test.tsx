@@ -77,6 +77,18 @@ jest.mock("@tanstack/react-query", () => ({
   }),
 }));
 
+jest.mock("@/hooks/useGiftDraft", () => ({
+  useGiftDraft: () => ({
+    readDraft: () => null,
+    saveDraft: jest.fn(),
+    clearDraft: jest.fn(),
+  }),
+}));
+
+jest.mock("@/hooks/useCsrf", () => ({
+  useCsrf: () => ({ csrfFetch: jest.fn() }),
+}));
+
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 /** Run axe and assert no critical/serious violations. */

@@ -8,6 +8,11 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-purple.svg)](LICENSE)
 [![Built on Stellar](https://img.shields.io/badge/Built%20on-Stellar-blue)](https://stellar.org)
 [![Soroban](https://img.shields.io/badge/Smart%20Contracts-Soroban-blueviolet)](https://developers.stellar.org/docs/build/smart-contracts)
+[![Status](https://img.shields.io/badge/status-page-green)](https://status.lumigift.app)
+[![Storybook](https://img.shields.io/badge/Storybook-live-ff4785)](https://joekeyz8.github.io/Lumigift-lumigift/)
+=======
+
+> **Service Status:** Check real-time uptime and incident history at [status.lumigift.app](https://status.lumigift.app)
 
 ---
 
@@ -50,7 +55,7 @@ Lumigift is a full-stack gifting platform that enables users to send cash gifts 
 
 | Layer       | Technology                                       |
 | ----------- | ------------------------------------------------ |
-| Frontend    | Next.js 14 (App Router), TypeScript, Vanilla CSS |
+| Frontend    | Next.js 16 (App Router), TypeScript, Vanilla CSS |
 | Backend     | Next.js Route Handlers, server services layer    |
 | Blockchain  | Stellar, Soroban smart contracts (Rust)          |
 | Stablecoin  | USDC on Stellar                                  |
@@ -95,6 +100,8 @@ scripts/
 ---
 
 ## Getting Started
+
+> **New contributor?** Start with the [Contributor Onboarding Guide](CONTRIBUTING.md) — it covers repo setup, environment variables, Docker dev setup, running tests, the architecture, and your first PR workflow.
 
 ### Prerequisites
 
@@ -179,12 +186,15 @@ psql lumigift < migrations/0002_add_device_tracking.sql
 psql lumigift < migrations/0002_normalize_phone_e164.sql
 psql lumigift < migrations/0003_hash_recipient_phone.sql
 psql lumigift < migrations/0004_gift_invitations.sql
+psql lumigift < migrations/0005_audit_logs.sql
+psql lumigift < migrations/0006_add_user_roles.sql
+psql lumigift < migrations/0007_notification_preferences.sql
 
 # Set up Redis
 redis-server
 
 # Configure environment
-cp .env.example .env.local
+cp .env.local.example .env.local
 # Fill in your environment variables
 
 # Start development server
@@ -192,6 +202,54 @@ npm run dev
 ```
 
 Open [http://localhost:3000](http://localhost:3000).
+
+### API Reference
+
+Interactive API documentation is generated from the OpenAPI spec
+(`openapi.yaml`) and served by Swagger UI at
+[http://localhost:3000/api/docs](http://localhost:3000/api/docs) in
+development and staging. The same spec is published as a static Redoc
+artifact by CI (`openapi-validate.yml`), which also validates the spec on
+every pull request.
+
+- **Swagger UI (dev/staging):** `/api/docs`
+- **OpenAPI spec:** [`openapi.yaml`](openapi.yaml)
+- **Static Redoc artifact:** downloaded from the `openapi-validate` workflow run
+
+### Storybook (isolated component development)
+=======
+
+Lumigift uses [Storybook](https://storybook.js.org/) to develop and review UI
+components in isolation. Stories exist for `Button`, `Input`, `Badge`,
+`GiftCard`, `ClaimButton`, and `Dialog` under `src/components/**/*.stories.tsx`.
+
+```bash
+# Install Storybook dependencies (one-time)
+npx storybook init
+
+# Start the Storybook dev server on port 6006
+npm run storybook
+
+# Build the static Storybook bundle (used by CI)
+npm run storybook:build
+```
+
+The static build output is written to `storybook-static/`.
+
+### Published Storybook
+
+The component library is published automatically on every merge to `main`:
+
+- **Live site:** https://joekeyz8.github.io/Lumigift-lumigift/
+- **Build:** `npm run storybook:build` → deployed to GitHub Pages by the
+  `storybook` CI workflow
+- **Visual regression:** every PR runs a Chromatic build that diffs each story
+  against the `main` baseline and posts the result as a PR status check.
+  Add the `CHROMATIC_PROJECT_TOKEN` secret to enable it.
+
+All component stories must pass in the CI build before a PR can merge.
+
+---
 
 ### Smart Contract
 
@@ -218,13 +276,131 @@ STELLAR_NETWORK=testnet npm run contract:deploy
 
 ---
 
+## Mutation Testing
+
+Lumigift uses [Stryker Mutator](https://stryker-mutator.io) to check that the tests
+actually catch bugs, not just execute code. Line coverage can be high while assertions
+are weak. Stryker injects small code changes (mutants), such as flipping `>` to `>=`
+or removing a return, and reruns the Jest suite. A mutant the tests fail to catch is
+a "survivor", and it marks a behavior no test pins down.
+
+The **mutation score** is the share of mutants caught: `killed + timeout` divided by
+`killed + timeout + survived + no coverage`.
+
+### Threshold and scope
+
+- **Scope:** all non-declaration files in `src/server/services/`.
+- **Minimum score:** **70%** across that scope. This is a single aggregate score, not a
+  per-file score. The CI job fails below 70%.
+- **Why 70%:** it is a regression floor. Services that move money or gift state are
+  held to it so test quality cannot drop silently. It is deliberately below the 90%
+  "high" band so the gate is not blocked by a few equivalent mutants (changes that
+  do not alter behavior).
+
+### CI
+
+The `Mutation Testing` workflow (`.github/workflows/mutation-testing.yml`) runs on PRs
+that touch `src/**/*.ts`, `src/**/*.tsx` or `stryker.config.js`, and weekly on Mondays
+at 02:00 UTC. It:
+
+1. Runs Stryker and writes reports to `reports/mutation/`.
+2. Posts or updates a single PR comment with the score and pass/fail status.
+3. Fails the job if the score is below 70%.
+4. Uploads `reports/mutation/` as the `mutation-report` artifact (30-day retention).
+
+### Running locally
+
+```bash
+# Full run over src/server/services/ (slow, can take well over 10 minutes)
+npm run mutation
+
+# Faster iteration on one service
+npx stryker run --mutate "src/server/services/gift.service.ts"
+```
+
+Open `reports/mutation/mutation.html` in a browser to see each surviving mutant
+and the line it changed. Survivors are either fixed with a new test, or
+documented in the PR description with a reason (for example, an equivalent mutant).
+
+### Configuration
+
+See `stryker.config.js`. Key settings:
+
+| Option              | Value                                          |
+| ------------------- | ---------------------------------------------- |
+| `mutate`            | `src/server/services/*.ts` (excluding `*.d.ts`) |
+| `thresholds.break`  | `70` — run fails below this score              |
+| `thresholds.low`    | `70` — score is highlighted in red below this  |
+| `thresholds.high`   | `90` — score is highlighted in green           |
+| `coverageAnalysis`  | `perTest` — only tests covering a mutant run   |
+
+---
+
+## Status & Uptime Monitoring
+
+Lumigift's uptime is monitored externally via the `/api/health/ready` endpoint (checked every minute). Incidents are escalated to the on-call engineer within 2 minutes.
+
+- **Public status page:** [https://status.lumigift.app](https://status.lumigift.app)
+- **Health endpoint:** `/api/health/ready`
+
+Subscribe on the status page to receive incident notifications.
+
+---
+
+## Documentation
+
+- **Local development setup** — [docs/local-dev-setup.md](docs/local-dev-setup.md), including the [Windows/WSL2 guide](docs/local-dev-setup.md#windows--wsl2-setup)
+- **Incident response playbook** — [docs/ops/incident-response.md](docs/ops/incident-response.md)
+- **Privacy & data retention** — [docs/privacy-data-retention.md](docs/privacy-data-retention.md), including the [NDPR subject access request (SAR) procedure](docs/privacy-data-retention.md#subject-access-request-sar-process)
+- **Architecture decision records** — [docs/adr/README.md](docs/adr/README.md)
+- **Gift lifecycle and state machine** — [docs/architecture/gift-lifecycle.md](docs/architecture/gift-lifecycle.md), including the state diagram and edge cases
+
+---
+
+## API Documentation
+
+Auto-generated API reference docs are published to GitHub Pages on every push to `main`:
+
+**📚 [https://joekeyz8.github.io/Lumigift-lumigift/](https://joekeyz8.github.io/Lumigift-lumigift/)**
+
+The docs are generated with [TypeDoc](https://typedoc.org/) from `src/lib` and `src/server/services` (app routes are excluded). To regenerate them locally:
+
+```bash
+npx typedoc
+```
+
+## Software Bill of Materials (SBOM)
+
+Every GitHub release publishes SBOMs for the production Docker image as release assets (see [Releases](https://github.com/joekeyz8/Lumigift-lumigift/releases)):
+
+| Asset | Format |
+|-------|--------|
+| `lumigift-sbom.spdx.json` | SPDX 2.3 JSON |
+| `lumigift-sbom.cdx.json` | CycloneDX JSON |
+| `*.sigstore.json` | Keyless cosign signature bundle for the SBOM above |
+
+To verify an SBOM was signed by this repository's release workflow:
+
+```bash
+cosign verify-blob \
+  --bundle lumigift-sbom.spdx.json.sigstore.json \
+  --certificate-identity-regexp "https://github.com/joekeyz8/Lumigift-lumigift/.github/workflows/release.yml@.*" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  lumigift-sbom.spdx.json
+```
+
+The release pipeline fails if grype finds any CRITICAL vulnerability in the SBOM. To generate SBOMs locally, run `npm run docker:sbom` after building the image.
+
+---
+
 ## Contributing
 
-We welcome contributions! Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR.
+We welcome contributions! Please read the [Contributor Onboarding Guide](CONTRIBUTING.md) before opening a PR — it walks you through setup, architecture, testing, and the first-contribution workflow.
 
 - Bug reports → [Bug Report template](.github/ISSUE_TEMPLATE/bug_report.md)
 - Feature requests → [Feature Request template](.github/ISSUE_TEMPLATE/feature_request.md)
 - Security issues → **security@lumigift.com** (do not open public issues)
+- Windows/WSL2 contributors → see the [WSL2 setup guide](docs/local-dev-setup.md#windows--wsl2-setup)
 
 ---
 

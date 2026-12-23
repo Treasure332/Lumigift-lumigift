@@ -1,4 +1,8 @@
 version: 2
+# Routine updates run weekly. Security advisories are not governed by this
+# schedule: Dependabot security update PRs are opened immediately when the
+# "Dependabot security updates" repo setting is enabled. See CONTRIBUTING.md
+# ("Dependency Updates") for the auto-merge policy.
 updates:
   - package-ecosystem: "npm"
     directory: "/"
@@ -19,9 +23,19 @@ updates:
     # Dependabot will update pinned commit SHAs and keep the # vX comment in sync
 
   - package-ecosystem: "cargo"
-    directory: "/contracts/escrow"
+    directory: "/contracts"
     schedule:
       interval: "weekly"
     labels:
       - "dependencies"
       - "rust"
+
+  - package-ecosystem: "terraform"
+    directory: "/infra/terraform"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 10
+    labels:
+      - "dependencies"
+      - "terraform"
+      - "devops"

@@ -1,7 +1,11 @@
 # Development Dockerfile with hot reload support
-FROM node:20-alpine AS development
+ARG NODE_VERSION=20.18.3-alpine3.21
+FROM node:${NODE_VERSION} AS development
 
 WORKDIR /app
+
+# Create a non-root user/group to satisfy DL3045
+RUN addgroup -S nodejs && adduser -S nodejs -G nodejs
 
 # Install dependencies
 COPY package.json package-lock.json ./
@@ -10,14 +14,20 @@ RUN npm ci
 # Copy source code
 COPY . .
 
+# Ensure the non-root user owns the app directory
+RUN chown -R nodejs:nodejs /app
+
 # Expose port
 EXPOSE 3000
 
 # Set environment
-ENV NODE_ENV=development
-ENV NEXT_TELEMETRY_DISABLED=1
-ENV HOSTNAME="0.0.0.0"
-ENV PORT=3000
+ENV NODE_ENV=development \
+    NEXT_TELEMETRY_DISABLED=1 \
+    HOSTNAME="0.0.0.0" \
+    PORT=3000
+
+# Switch to non-root user
+USER nodejs
 
 # Start development server with hot reload
 CMD ["npm", "run", "dev"]

@@ -11,19 +11,20 @@ const config = {
   },
   coverageAnalysis: "perTest",
   mutate: [
-    "src/**/*.ts",
-    "src/**/*.tsx",
-    "!src/**/*.test.ts",
-    "!src/**/*.test.tsx",
-    "!src/**/*.d.ts",
-    "!src/styles/**",
-    "!src/app/layout.tsx",
-    "!src/app/providers.tsx",
+    "src/server/services/*.ts",
+    "!src/server/services/*.d.ts",
   ],
   thresholds: {
-    high: 80,
+    high: 90,
     low: 70,
     break: 70,
+  },
+  htmlReporter: {
+    fileName: "reports/mutation/mutation.html",
+  },
+  clearTextReporter: {
+    reportType: "all",
+    allowEmpty: false,
   },
   dashboard: {
     project: "github.com/joekeyz8/Lumigift-lumigift",

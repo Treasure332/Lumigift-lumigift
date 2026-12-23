@@ -1,35 +1,53 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { createGiftSchema } from "@/types/schemas";
+import { createGiftSchema, giftFilterSchema } from "@/types/schemas";
 import {
   createGift,
   getGiftsBySenderPaginated,
   getGiftsBySenderPage,
 } from "@/server/services/gift.service";
-import { withErrorHandler, withCsrf } from "@/server/middleware";
+import { decodeGiftCursor, encodeGiftCursor } from "@/server/services/gift-cursor";
+import { withErrorHandler, withCsrf, withBodySizeLimit } from "@/server/middleware";
+import { normalizePhone } from "@/lib/phone";
 import {
   checkIdempotencyKey,
   storeIdempotencyResponse,
   IDEMPOTENCY_KEY_HEADER,
 } from "@/server/idempotency";
+import { getGiftAmountLimits, checkGiftAmountLimit } from "@/server/config/gift-limits";
 import type { ApiResponse, Gift } from "@/types";
 import type { GiftPage, GiftPageOffset } from "@/server/services/gift.service";
 
 const DEFAULT_PAGE = 1;
 const DEFAULT_LIMIT = 10;
 const MAX_LIMIT = 100;
+const IDEMPOTENCY_REPLAYED_HEADER = "Idempotency-Replayed";
 
 export const GET = withErrorHandler(async (req: NextRequest) => {
   const session = await getServerSession(authOptions);
   if (!session?.user) {
     return NextResponse.json<ApiResponse<never>>(
-      { success: false, error: "Unauthorized" },
+      { success: false, error: "Unauthorized", code: "UNAUTHORIZED" },
       { status: 401 }
     );
   }
   const userId = (session.user as { id: string }).id;
   const { searchParams } = req.nextUrl;
+
+  const filterResult = giftFilterSchema.safeParse({
+    status: searchParams.get("status") ?? undefined,
+    from: searchParams.get("from") ?? undefined,
+    to: searchParams.get("to") ?? undefined,
+    q: searchParams.get("search") ?? searchParams.get("q") ?? undefined,
+  });
+  if (!filterResult.success) {
+    return NextResponse.json<ApiResponse<never>>(
+      { success: false, error: "Invalid gift filters", code: "VALIDATION_ERROR" },
+      { status: 400 }
+    );
+  }
+  const filters = filterResult.data;
 
   // Offset-based pagination (page + limit)
   if (searchParams.has("page") || searchParams.has("limit")) {
@@ -41,94 +59,145 @@ export const GET = withErrorHandler(async (req: NextRequest) => {
       MAX_LIMIT,
       Math.max(1, parseInt(searchParams.get("limit") ?? String(DEFAULT_LIMIT), 10) || DEFAULT_LIMIT)
     );
-    const result = await getGiftsBySenderPage(userId, page, limit);
+    const result = await getGiftsBySenderPage(userId, page, limit, filters);
     return NextResponse.json<ApiResponse<GiftPageOffset>>({ success: true, data: result });
   }
 
-  // Cursor-based pagination (legacy)
-  const cursor = searchParams.get("cursor");
+  // Cursor pagination uses a signed, sender-bound snapshot position.
+  const cursorToken = searchParams.get("cursor");
+  const cursor = cursorToken ? decodeGiftCursor(cursorToken, userId) : null;
+  if (cursorToken && !cursor) {
+    return NextResponse.json<ApiResponse<never>>(
+      { success: false, error: "Invalid gift cursor", code: "VALIDATION_ERROR" },
+      { status: 400 }
+    );
+  }
+
   const pageSize = Math.min(
     MAX_LIMIT,
     Math.max(1, parseInt(searchParams.get("pageSize") ?? "10", 10) || 10)
   );
-  const page = await getGiftsBySenderPaginated(userId, cursor, pageSize);
-  return NextResponse.json<ApiResponse<GiftPage>>({ success: true, data: page });
+  const page = await getGiftsBySenderPaginated(userId, cursor, pageSize, filters);
+  return NextResponse.json<ApiResponse<GiftPage>>({
+    success: true,
+    data: {
+      gifts: page.gifts,
+      total: page.total,
+      nextCursor: page.nextCursor ? encodeGiftCursor(userId, page.nextCursor) : null,
+    },
+  });
 });
 
 export const POST = withErrorHandler(
-  withCsrf(async (req: NextRequest) => {
-    const session = await getServerSession(authOptions);
-    if (!session?.user) {
-      return NextResponse.json<ApiResponse<never>>(
-        { success: false, error: "Unauthorized" },
-        { status: 401 }
+  withBodySizeLimit(64 * 1024)(
+    withCsrf(async (req: NextRequest) => {
+      const session = await getServerSession(authOptions);
+      if (!session?.user) {
+        return NextResponse.json<ApiResponse<never>>(
+          { success: false, error: "Unauthorized" },
+          { status: 401 }
+        );
+      }
+
+      const validation = await validateBody(req, createGiftSchema);
+      if (!validation.success) return validation.response;
+      const parsed = validation;
+
+      const normalizedRecipientPhone = normalizePhone(parsed.data.recipientPhone);
+      if (!normalizedRecipientPhone) {
+        return NextResponse.json<ApiResponse<never>>(
+          {
+            success: false,
+            error: "Invalid recipient phone number. Please provide a valid Nigerian phone number.",
+            code: "VALIDATION_ERROR",
+          },
+          { status: 400 }
+        );
+      }
+      parsed.data.recipientPhone = normalizedRecipientPhone;
+
+      const userId = (session.user as { id: string }).id;
+      const idempotencyKey = req.headers.get(IDEMPOTENCY_KEY_HEADER);
+
+      // ── Idempotency check ─────────────────────────────────────────────────────
+      const idempotencyResult = await checkIdempotencyKey(idempotencyKey, userId, parsed.data);
+
+      if (idempotencyResult.type === "missing") {
+        return NextResponse.json<ApiResponse<never>>(
+          {
+            success: false,
+            error: "Idempotency-Key header is required",
+            code: "VALIDATION_ERROR",
+          },
+          { status: 400 }
+        );
+      }
+
+      if (idempotencyResult.type === "invalid") {
+        return NextResponse.json<ApiResponse<never>>(
+          {
+            success: false,
+            error: "Idempotency-Key must be a valid UUID v4",
+            code: "VALIDATION_ERROR",
+          },
+          { status: 400 }
+        );
+      }
+
+      if (idempotencyResult.type === "conflict") {
+        return NextResponse.json<ApiResponse<never>>(
+          {
+            success: false,
+            error: "Idempotency key already used with a different payload",
+            code: "IDEMPOTENCY_CONFLICT",
+          },
+          { status: 409 }
+        );
+      }
+
+      if (idempotencyResult.type === "replay") {
+        // Return the original response body — gift was already created.
+        // Duplicate requests within the TTL window return 200 with the cached payload.
+        return NextResponse.json(idempotencyResult.body, {
+          status: 200,
+          headers: { [IDEMPOTENCY_REPLAYED_HEADER]: "true" },
+        });
+      }
+      // ─────────────────────────────────────────────────────────────────────────
+
+      // ── Regulatory amount cap ─────────────────────────────────────────────────
+      const amountLimit = checkGiftAmountLimit(parsed.data.amount, getGiftAmountLimits());
+      if (!amountLimit.allowed) {
+        return NextResponse.json<ApiResponse<never>>(
+          {
+            success: false,
+            error: amountLimit.message,
+            code: "REGULATORY_LIMIT_EXCEEDED",
+          },
+          { status: 422 }
+        );
+      }
+      // ─────────────────────────────────────────────────────────────────────────
+
+      const { gift, paymentUrl, clientSecret } = await createGift(
+        userId,
+        parsed.data,
+        parsed.data.recipientIsRegistered
       );
-    }
 
-    const body = await req.json();
-    const parsed = createGiftSchema.safeParse(body);
-    if (!parsed.success) {
-      return NextResponse.json<ApiResponse<never>>(
-        { success: false, error: parsed.error.issues[0].message },
-        { status: 400 }
-      );
-    }
+      const responseBody: ApiResponse<{ gift: Gift; paymentUrl: string; clientSecret?: string }> = {
+        success: true,
+        data: { gift, paymentUrl, clientSecret },
+      };
 
-    const userId = (session.user as { id: string }).id;
-    const idempotencyKey = req.headers.get(IDEMPOTENCY_KEY_HEADER);
-
-    // ── Idempotency check ─────────────────────────────────────────────────────
-    const idempotencyResult = await checkIdempotencyKey(idempotencyKey, userId, parsed.data);
-
-    if (idempotencyResult.type === "invalid") {
-      return NextResponse.json<ApiResponse<never>>(
-        {
-          success: false,
-          error: "Idempotency-Key must be a valid UUID v4",
-          code: "VALIDATION_ERROR",
-        },
-        { status: 400 }
-      );
-    }
-
-    if (idempotencyResult.type === "conflict") {
-      return NextResponse.json<ApiResponse<never>>(
-        {
-          success: false,
-          error: "Idempotency key already used with a different payload",
-          code: "IDEMPOTENCY_CONFLICT",
-        },
-        { status: 409 }
-      );
-    }
-
-    if (idempotencyResult.type === "replay") {
-      // Return the original response — gift was already created
-      return NextResponse.json(idempotencyResult.body, { status: idempotencyResult.status });
-    }
-    // ─────────────────────────────────────────────────────────────────────────
-
-    const { gift, paymentUrl } = await createGift(
-      userId,
-      parsed.data,
-      parsed.data.recipientIsRegistered
-    );
-
-    const responseBody: ApiResponse<{ gift: Gift; paymentUrl: string }> = {
-      success: true,
-      data: { gift, paymentUrl },
-    };
-
-    // Store the response only when an idempotency key was provided
-    if (idempotencyResult.type === "new") {
       await storeIdempotencyResponse(
         idempotencyResult.redisKey,
         idempotencyResult.payloadHash,
         201,
         responseBody
       );
-    }
 
-    return NextResponse.json(responseBody, { status: 201 });
-  })
+      return NextResponse.json(responseBody, { status: 201 });
+    })
+  )
 );

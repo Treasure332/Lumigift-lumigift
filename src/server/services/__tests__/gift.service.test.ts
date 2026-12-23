@@ -55,6 +55,7 @@ import {
   createGift,
   getGiftById,
   getGiftsBySender,
+  getGiftAnalyticsBySender,
   updateGiftStatus,
   getGiftsBySenderPaginated,
   getGiftsByRecipient,
@@ -241,6 +242,76 @@ describe("getGiftsBySender", () => {
   });
 });
 
+describe("getGiftAnalyticsBySender", () => {
+  it("calculates sender metrics from sent gifts without returning recipient data", async () => {
+    const createdAt = new Date("2026-01-01T00:00:00.000Z");
+    const claimedAt = new Date("2026-01-06T00:00:00.000Z");
+    const seedGift = (
+      id: string,
+      senderId: string,
+      status: Gift["status"],
+      amountNgn: number,
+      updatedAt: Date = createdAt,
+      giftCreatedAt: Date = createdAt
+    ) =>
+      gifts.set(id, {
+        id,
+        senderId,
+        recipientPhoneHash: "private-hash",
+        recipientName: "Private Recipient",
+        recipientEmail: "private@example.com",
+        amountNgn,
+        amountUsdc: "1.0000000",
+        unlockAt: new Date("2026-01-03T00:00:00.000Z"),
+        status,
+        createdAt: giftCreatedAt,
+        updatedAt,
+      });
+
+    seedGift("funded-gift", SENDER_ID, "funded", 5_000);
+    seedGift(
+      "claimed-gift",
+      SENDER_ID,
+      "claimed",
+      10_000,
+      claimedAt,
+      new Date("2026-01-02T00:00:00.000Z")
+    );
+    seedGift("pending-gift", SENDER_ID, "pending_payment", 20_000);
+    seedGift("cancelled-gift", SENDER_ID, "cancelled", 30_000);
+    seedGift("other-sender-gift", "other-sender", "claimed", 90_000, claimedAt);
+
+    const analytics = await getGiftAnalyticsBySender(SENDER_ID);
+
+    expect(analytics).toMatchObject({
+      totalGiftsSent: 2,
+      totalValueNgn: 15_000,
+      claimedGiftCount: 1,
+      claimRate: 50,
+      averageTimeToClaimMs: 4 * 24 * 60 * 60 * 1000,
+    });
+    expect(analytics.gifts.map((gift) => gift.id)).toEqual(["claimed-gift", "funded-gift"]);
+    expect(Object.keys(analytics.gifts[0]).sort()).toEqual(
+      ["id", "amountNgn", "status", "sentAt", "unlockAt", "claimedAt"].sort()
+    );
+    expect(analytics.gifts[0].claimedAt).toEqual(claimedAt);
+    expect(analytics.gifts[1].claimedAt).toBeNull();
+  });
+
+  it("returns zero and null metrics when a sender has no sent gifts", async () => {
+    const analytics = await getGiftAnalyticsBySender("unknown-sender");
+
+    expect(analytics).toMatchObject({
+      totalGiftsSent: 0,
+      totalValueNgn: 0,
+      claimedGiftCount: 0,
+      claimRate: 0,
+      averageTimeToClaimMs: null,
+      gifts: [],
+    });
+  });
+});
+
 // ─── updateGiftStatus ─────────────────────────────────────────────────────────
 
 describe("updateGiftStatus", () => {
@@ -348,6 +419,47 @@ describe("getGiftsBySenderPaginated", () => {
     const page = await getGiftsBySenderPaginated("nobody", null, 10);
     expect(page.gifts).toHaveLength(0);
     expect(page.total).toBe(0);
+  });
+
+  it("excludes gifts inserted after the first-page snapshot", async () => {
+    const olderGift = {
+      id: "gift-older",
+      senderId: SENDER_ID,
+      createdAt: new Date("2026-01-01T00:00:00.000Z"),
+    } as Gift;
+    const newerGift = {
+      id: "gift-newer",
+      senderId: SENDER_ID,
+      createdAt: new Date("2026-01-02T00:00:00.000Z"),
+    } as Gift;
+    gifts.set(olderGift.id, olderGift);
+    gifts.set(newerGift.id, newerGift);
+
+    const firstPage = await getGiftsBySenderPaginated(SENDER_ID, null, 1);
+    const insertedGift = {
+      id: "gift-inserted",
+      senderId: SENDER_ID,
+      createdAt: new Date(Date.now() + 60_000),
+    } as Gift;
+    gifts.set(insertedGift.id, insertedGift);
+
+    const nextPage = await getGiftsBySenderPaginated(SENDER_ID, firstPage.nextCursor, 1);
+    expect(nextPage.gifts.map((gift) => gift.id)).toEqual([olderGift.id]);
+    expect(nextPage.total).toBe(2);
+  });
+
+  it("uses gift ID as a deterministic tie-breaker", async () => {
+    const createdAt = new Date("2026-01-02T00:00:00.000Z");
+    for (const id of ["gift-a", "gift-b"]) {
+      gifts.set(id, { id, senderId: SENDER_ID, createdAt } as Gift);
+    }
+
+    const firstPage = await getGiftsBySenderPaginated(SENDER_ID, null, 1);
+    const secondPage = await getGiftsBySenderPaginated(SENDER_ID, firstPage.nextCursor, 1);
+    expect([...firstPage.gifts, ...secondPage.gifts].map((gift) => gift.id)).toEqual([
+      "gift-b",
+      "gift-a",
+    ]);
   });
 });
 

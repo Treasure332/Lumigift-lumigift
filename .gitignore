@@ -31,9 +31,20 @@ Thumbs.db
 .idea/
 *.swp
 *.swo
+.kiro/
 
-# Testing
+# ── Testing ───────────────────────────────────────────────────────────────────
+
+# Jest coverage reports (uploaded to Codecov in CI instead)
 coverage/
+.nyc_output/
+
+# Test snapshots (auto-generated) — never commit watch-mode/obsolete snapshots.
+# Intentional baseline snapshots should be committed explicitly.
+**/__snapshots__/*.snap
+**/__snapshots__/*.snap.bak
+**/__snapshots__/*.snap.tmp
+contracts/escrow/test_snapshots/
 
 # Playwright artifacts (snapshots / trace / error contexts)
 test-results/
@@ -41,8 +52,32 @@ playwright-report/
 blob-report/
 .playwright/
 
-# Rust / Cargo (contracts)
+# Playwright visual regression snapshots.
+# These SHOULD be committed (they serve as the visual baseline).
+# The lines below exclude only the auto-generated temp comparison files that
+# Playwright writes during a failed snapshot run (they end in -actual.png
+# or -diff.png) — NOT the committed baseline .png files.
+e2e/visual/__snapshots__/**/*-actual.png
+e2e/visual/__snapshots__/**/*-diff.png
+e2e/visual/__snapshots__/**/*-expected.png
+
+# Stryker mutation testing output
+.stryker-tmp/
+reports/
+
+# Jest worker temp files
+jest-worker-*
+
+# Test DB seed artifacts
+*.test.db
+*.test.sqlite
+
+# ── Rust / Cargo ──────────────────────────────────────────────────────────────
 contracts/target/
+
+# Cargo.lock MUST be committed for reproducible contract builds (#542).
+# Explicitly negate any ignore rule so the lockfile is always tracked.
+!contracts/Cargo.lock
 
 # Runtime-generated deployment artifacts (written by scripts/deploy-contract.ts)
 .contract-ids.json
@@ -50,17 +85,67 @@ contracts/target/
 # Husky internals
 .husky/_/
 
-# Misc
+# ── Misc ──────────────────────────────────────────────────────────────────────
 *.tsbuildinfo
 next-env.d.ts
 
-# Terraform
+# Temporary bindings regeneration directory (used by CI sync check)
+.bindings-check/
+
+# ── Terraform ─────────────────────────────────────────────────────────────────
 infra/terraform/.terraform/
 infra/terraform/terraform.tfvars
 infra/terraform/*.tfstate
 infra/terraform/*.tfstate.backup
 infra/terraform/.terraform.lock.hcl
 
-# Load test result files (uploaded as CI artifacts instead)
+# ── Load test artifacts ───────────────────────────────────────────────────────
+# Result files are uploaded as CI artifacts instead of being committed
 load-tests/results/
 contracts/escrow/test_snapshots/
+
+# additional ignores
+*.snap
+**/*.snap
+__snapshots__/
+**/__snapshots__/
+
+
+# Jest results
+test-results/
+.coverage/
+
+# Kiro IDE
+.kiro/
+
+# Turbopack cache
+.next/cache/
+
+# ── Vercel / deployment ───────────────────────────────────────────────────────
+.vercel
+
+# ── Turbo / monorepo cache ────────────────────────────────────────────────────
+.turbo
+
+# ── IDE / OS artefacts ────────────────────────────────────────────────────────
+ehthumbs.db
+Desktop.ini
+*.orig
+*.rej
+.direnv
+.envrc
+
+# ── Temporary files ───────────────────────────────────────────────────────────
+*.tmp
+*.temp
+*.bak
+
+# External pentest reports must never be committed (#364)
+docs/security/reports/
+
+# Visual regression baselines MUST be committed (re-include after the
+# generic `__snapshots__/` ignore above). Failed-run temp files stay ignored.
+!e2e/visual/__snapshots__/
+e2e/visual/__snapshots__/**/*-actual.png
+e2e/visual/__snapshots__/**/*-diff.png
+e2e/visual/__snapshots__/**/*-expected.png

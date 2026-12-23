@@ -1,0 +1,174 @@
+.page {
+  padding-block: var(--space-8, 2rem);
+  max-width: 720px;
+}
+
+.actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-4, 1rem);
+  margin-bottom: var(--space-6, 1.5rem);
+}
+
+.downloadButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 1rem;
+  border: 1px solid var(--color-border, #e5e7eb);
+  border-radius: 0.5rem;
+  background: linear-gradient(135deg, #6366f1, #ec4899);
+  color: #fff;
+  font-weight: 600;
+  font-size: 0.875rem;
+  cursor: pointer;
+  transition: opacity 0.15s ease, filter 0.15s ease;
+}
+
+.downloadButton:hover:not(:disabled) {
+  filter: brightness(1.05);
+}
+
+.downloadButton:focus-visible {
+  outline: 2px solid #6366f1;
+  outline-offset: 2px;
+}
+
+.downloadButton:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+.spinner {
+  width: 1em;
+  height: 1em;
+  border: 2px solid rgba(255, 255, 255, 0.4);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: spin 0.75s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.receipt {
+  border: 1px solid var(--color-border, #e5e7eb);
+  border-radius: 0.75rem;
+  padding: var(--space-6, 1.5rem);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4, 1rem);
+  margin-bottom: var(--space-6, 1.5rem);
+}
+
+.logo {
+  width: 48px;
+  height: 48px;
+  border-radius: 0.75rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, #6366f1, #ec4899);
+  color: #fff;
+  font-weight: 800;
+  font-size: 1.75rem;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
+.brandName {
+  font-weight: 700;
+  margin: 0;
+}
+
+.title {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.details {
+  margin: 0;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) 2fr;
+  gap: var(--space-4, 1rem);
+  padding-block: 0.5rem;
+  border-bottom: 1px solid var(--color-border, #e5e7eb);
+}
+
+.row dt {
+  font-weight: 600;
+}
+
+.row dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.hash {
+  font-family: ui-monospace, monospace;
+  font-size: 0.85em;
+}
+
+.contact {
+  margin-top: var(--space-6, 1.5rem);
+  font-size: 0.875rem;
+}
+
+.contact p {
+  margin: 0.25rem 0;
+}
+
+@media print {
+  /* Strip navigation, sidebar, and interactive controls from the print view */
+  :global(header),
+  :global(nav),
+  :global(aside),
+  :global(footer),
+  :global(.no-print),
+  :global(button) {
+    display: none !important;
+  }
+
+  .actions {
+    display: none !important;
+  }
+
+  .page {
+    padding: 0;
+    margin: 0;
+    max-width: none;
+  }
+
+  .actions {
+    display: none;
+  }
+
+  .receipt {
+    border: 0;
+    padding: 0;
+  }
+
+  .brand {
+    margin-bottom: var(--space-4, 1rem);
+  }
+
+  .logo {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .row {
+    break-inside: avoid;
+    border-color: #ccc;
+  }
+}

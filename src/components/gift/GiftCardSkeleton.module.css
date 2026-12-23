@@ -8,26 +8,18 @@
   gap: var(--space-4);
 }
 
-/* Shimmer animation */
-@keyframes shimmer {
-  0% {
-    background-position: -400px 0;
-  }
-  100% {
-    background-position: 400px 0;
-  }
-}
-
 .bone {
   border-radius: var(--radius-md);
-  background: linear-gradient(
-    90deg,
-    var(--color-bg-elevated) 25%,
-    var(--color-border) 50%,
-    var(--color-bg-elevated) 75%
-  );
-  background-size: 800px 100%;
-  animation: shimmer 1.4s ease-in-out infinite;
+  background: var(--color-bg-elevated);
+  animation: pulse var(--duration-slow) ease-in-out infinite;
+}
+
+/* Respect reduced-motion preference: replace animated pulse with static bg */
+@media (prefers-reduced-motion: reduce) {
+  .bone {
+    animation: none;
+    background: var(--color-bg-elevated);
+  }
 }
 
 .header {
