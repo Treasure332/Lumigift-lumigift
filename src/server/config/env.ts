@@ -268,6 +268,8 @@ const envSchema = z.object({
   GIFT_MAX_AMOUNT_NGN: z.coerce.number().int().positive().default(500000),
   GIFT_DAILY_LIMIT_NGN: z.coerce.number().int().positive().default(1000000),
 
+  // Per-recipient cap for business/bulk gifts (documented in .env.example)
+  BUSINESS_MAX_GIFT_AMOUNT_NGN: z.coerce.number().int().positive().default(10000000),
   // AML regulatory caps on a single gift (issue #647). Enforced at the API
   // layer in addition to the smart contract; configurable per environment.
   MAX_GIFT_AMOUNT_USDC: z.coerce.number().positive().default(10000),
