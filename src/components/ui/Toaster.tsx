@@ -4,6 +4,13 @@ import { useToast } from "./ToastContext";
 import type { ToastVariant } from "./ToastContext";
 import styles from "./Toaster.module.css";
 
+export interface ToasterProps {
+  /** When true, the notification region is hidden and toasts are not rendered. */
+  disabled?: boolean;
+  /** When true, a loading indicator is shown in the notification region. */
+  loading?: boolean;
+}
+
 const ICONS: Record<ToastVariant, string> = {
   success: "✓",
   error: "✕",
@@ -39,11 +46,23 @@ function toastRole(variant: ToastVariant): "alert" | "status" {
   return variant === "error" || variant === "warning" ? "alert" : "status";
 }
 
-export function Toaster() {
+export function Toaster({ disabled = false, loading = false }: ToasterProps = {}) {
   const { toasts, removeToast } = useToast();
+
+  if (disabled) {
+    return null;
+  }
 
   return (
     <div className={styles.container} aria-label="Notifications">
+      {loading && (
+        <div role="status" aria-live="polite" className={styles.toast}>
+          <span className={styles.icon} aria-hidden="true">
+            ⏳
+          </span>
+          <span className={styles.message}>Loading notifications…</span>
+        </div>
+      )}
       {toasts.map((toast) => (
         <div
           key={toast.id}

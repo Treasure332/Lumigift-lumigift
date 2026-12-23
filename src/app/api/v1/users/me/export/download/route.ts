@@ -9,7 +9,7 @@ import type { ApiResponse } from "@/types";
  * GET /api/v1/users/me/export/download?token=…
  *
  * Serves a previously-requested data export. The payload is stored in Redis
- * with a 24-hour TTL (set by the export endpoint) and is scoped to the
+ * with a one-hour TTL (set by the export endpoint) and is scoped to the
  * requesting user, so a token alone is not sufficient — the caller must be
  * the same authenticated user who initiated the export.
  *

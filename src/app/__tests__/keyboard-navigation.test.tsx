@@ -53,6 +53,14 @@ jest.mock("@/hooks/useCsrf", () => ({
   useCsrf: () => ({ csrfFetch: jest.fn() }),
 }));
 
+jest.mock("@/hooks/useGiftDraft", () => ({
+  useGiftDraft: () => ({
+    readDraft: () => null,
+    saveDraft: jest.fn(),
+    clearDraft: jest.fn(),
+  }),
+}));
+
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 /** Tab through elements and collect the ones that receive focus. */
@@ -120,11 +128,21 @@ describe("Navbar keyboard accessibility", () => {
     const { container } = render(
       <header>
         <nav aria-label="Main navigation">
-          <a href="/" aria-label="Lumigift home">Lumigift</a>
+          <a href="/" aria-label="Lumigift home">
+            Lumigift
+          </a>
           <ul role="list">
-            <li><a href="/send">Send a Gift</a></li>
-            <li><a href="/dashboard">Dashboard</a></li>
-            <li><a href="/auth/login" className="btn btn--primary btn--sm">Sign In</a></li>
+            <li>
+              <a href="/send">Send a Gift</a>
+            </li>
+            <li>
+              <a href="/dashboard">Dashboard</a>
+            </li>
+            <li>
+              <a href="/auth/login" className="btn btn--primary btn--sm">
+                Sign In
+              </a>
+            </li>
           </ul>
         </nav>
       </header>
@@ -140,7 +158,9 @@ describe("Navbar keyboard accessibility", () => {
   it("active nav link has aria-current=page", () => {
     render(
       <nav aria-label="Main navigation">
-        <a href="/send" aria-current="page">Send a Gift</a>
+        <a href="/send" aria-current="page">
+          Send a Gift
+        </a>
       </nav>
     );
     expect(screen.getByRole("link", { name: /send a gift/i })).toHaveAttribute(

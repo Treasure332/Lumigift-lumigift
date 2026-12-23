@@ -5,6 +5,7 @@
  * Shows referrer, referee, status, and credit information.
  *
  * Issue #328 — Admin dashboard shows referral attribution.
+ * Issue #649 — Structured audit log for admin actions.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { withErrorHandler } from "@/server/middleware";
@@ -14,6 +15,7 @@ import {
   getReferralAttribution,
   type ReferralAttribution,
 } from "@/server/services/referral.service";
+import { createAuditLog } from "@/server/services/audit.service";
 import type { ApiResponse } from "@/types";
 
 export const GET = withErrorHandler(async (req: NextRequest) => {
@@ -25,6 +27,14 @@ export const GET = withErrorHandler(async (req: NextRequest) => {
   const offset = parseInt(searchParams.get("offset") ?? "0", 10) || 0;
 
   const referrals = await getReferralAttribution(limit, offset);
+
+  await createAuditLog({
+    actor: auth.userId,
+    action: "view_referrals",
+    resourceType: "referral",
+    resourceId: "list",
+    metadata: { limit, offset },
+  });
 
   return setPrivateNoStore(
     NextResponse.json<ApiResponse<{ referrals: ReferralAttribution[]; count: number }>>({

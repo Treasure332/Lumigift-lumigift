@@ -1,21 +1,21 @@
 /**
  * @jest-environment node
  *
- * Unit tests for payment-reconciliation.service.ts (Issue #60)
+ * Unit tests for payment-reconciliation.service.ts (Issue #703)
  *
  * Mocks:
  *  - @/lib/paystack      → verifyPayment
- *  - @/lib/redis         → getRedisClient (full mock with set/get/del/sAdd/sIsMember/sRem/sMembers)
- *  - ./gift.service      → getGiftsByStatus, updateGiftStatusIdempotent
+ *  - @/lib/redis         → getRedisClient (full mock)
+ *  - ./gift.service      → getGiftsByStatus, updateGiftStatusIdempotent, cancelGift
  *
  * Covers:
- *  - Pending gifts recovered on Paystack success
- *  - Failed Paystack payments leave gift in pending_payment
+ *  - Only gifts older than 30 minutes are inspected
+ *  - Confirmed paid gifts advance to "funded" (not "locked")
+ *  - Confirmed failed gifts are cancelled via cancelGift
  *  - Still-pending payments increment retry counter
  *  - Gifts exceeding MAX_RETRIES are dead-lettered
  *  - Dead-lettered gifts are skipped in subsequent runs
  *  - Distributed lock prevents overlapping runs
- *  - Reconciliation never advances an invalid gift state
  *  - redriveDeadLetteredGift clears counter and dead-letter entry
  */
 
@@ -62,6 +62,7 @@ jest.mock("@/lib/paystack", () => ({
 jest.mock("../gift.service", () => ({
   getGiftsByStatus: jest.fn(),
   updateGiftStatusIdempotent: jest.fn(),
+  cancelGift: jest.fn(),
 }));
 
 // ─── Logger mock (suppress output) ───────────────────────────────────────────
@@ -81,7 +82,7 @@ import {
   MAX_RETRIES,
 } from "../payment-reconciliation.service";
 import { verifyPayment } from "@/lib/paystack";
-import { getGiftsByStatus, updateGiftStatusIdempotent } from "../gift.service";
+import { getGiftsByStatus, updateGiftStatusIdempotent, cancelGift } from "../gift.service";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -95,7 +96,8 @@ function makeGift(id: string, overrides: Partial<Gift> = {}): Gift {
     amountUsdc: "3.0000000",
     unlockAt: new Date(Date.now() + 86_400_000),
     status: "pending_payment",
-    createdAt: new Date(),
+    // Default to 31 minutes ago so the staleness filter includes this gift
+    createdAt: new Date(Date.now() - 31 * 60 * 1000),
     updatedAt: new Date(),
     ...overrides,
   };
@@ -119,7 +121,8 @@ beforeEach(() => {
   redisMock.sIsMember.mockResolvedValue(false); // not dead-lettered by default
 
   (getGiftsByStatus as jest.Mock).mockResolvedValue([]);
-  (updateGiftStatusIdempotent as jest.Mock).mockResolvedValue({ status: "locked" });
+  (updateGiftStatusIdempotent as jest.Mock).mockResolvedValue({ status: "funded" });
+  (cancelGift as jest.Mock).mockResolvedValue({ status: "cancelled" });
 });
 
 // ─── reconcilePendingPayments ─────────────────────────────────────────────────
@@ -162,15 +165,16 @@ describe("reconcilePendingPayments", () => {
     (verifyPayment as jest.Mock).mockResolvedValue({ status: "success" });
     const result = await reconcilePendingPayments();
     expect(result.recovered).toBe(1);
-    expect(updateGiftStatusIdempotent).toHaveBeenCalledWith("gift-success-1", "locked");
+    expect(updateGiftStatusIdempotent).toHaveBeenCalledWith("gift-success-1", "funded");
   });
 
-  it("increments failed count when Paystack reports failure", async () => {
+  it("increments failed count and cancels gift when Paystack reports failure", async () => {
     const gift = makeGift("gift-failed-1");
     (getGiftsByStatus as jest.Mock).mockResolvedValue([gift]);
     (verifyPayment as jest.Mock).mockResolvedValue({ status: "failed" });
     const result = await reconcilePendingPayments();
     expect(result.failed).toBe(1);
+    expect(cancelGift).toHaveBeenCalledWith("gift-failed-1");
     expect(updateGiftStatusIdempotent).not.toHaveBeenCalled();
   });
 
@@ -214,6 +218,29 @@ describe("reconcilePendingPayments", () => {
     expect(updateGiftStatusIdempotent).not.toHaveBeenCalled();
   });
 
+  it("skips fresh gifts younger than 30 minutes", async () => {
+    // Gift created only 5 minutes ago — should NOT be reconciled
+    const freshGift = makeGift("gift-fresh-1", {
+      createdAt: new Date(Date.now() - 5 * 60 * 1000),
+    });
+    (getGiftsByStatus as jest.Mock).mockResolvedValue([freshGift]);
+    const result = await reconcilePendingPayments();
+    // inspected count is 0 because the fresh gift is filtered out
+    expect(result.inspected).toBe(0);
+    expect(verifyPayment).not.toHaveBeenCalled();
+  });
+
+  it("processes stale gifts older than 30 minutes", async () => {
+    const staleGift = makeGift("gift-stale-1", {
+      createdAt: new Date(Date.now() - 31 * 60 * 1000),
+    });
+    (getGiftsByStatus as jest.Mock).mockResolvedValue([staleGift]);
+    (verifyPayment as jest.Mock).mockResolvedValue({ status: "pending" });
+    const result = await reconcilePendingPayments();
+    expect(result.inspected).toBe(1);
+    expect(verifyPayment).toHaveBeenCalled();
+  });
+
   it("processes multiple gifts correctly", async () => {
     const g1 = makeGift("g1");
     const g2 = makeGift("g2");
@@ -228,6 +255,8 @@ describe("reconcilePendingPayments", () => {
     expect(result.recovered).toBe(1);
     expect(result.failed).toBe(1);
     expect(result.pending).toBe(1);
+    expect(updateGiftStatusIdempotent).toHaveBeenCalledWith("g1", "funded");
+    expect(cancelGift).toHaveBeenCalledWith("g2");
   });
 });
 

@@ -8,12 +8,23 @@
  * 3. Match format, length, and cryptographic entropy criteria
  * 4. Use production/live keys when configured for mainnet
  *
+ * Secret values are read from AWS Secrets Manager, one secret per variable at
+ * `${SECRETS_MANAGER_PREFIX}/<VARIABLE_NAME>` (default prefix `lumigift/prod`).
+ * `.env` files and the process environment are NOT used for secret values.
+ * Credentials come from the ambient AWS session (in CI: a short-lived OIDC role).
+ *
  * Usage:
- *   ts-node scripts/validate-production-secrets.ts
  *   npm run secrets:validate
+ *   SECRETS_MANAGER_PREFIX=lumigift/staging npm run secrets:validate
  */
 
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { isPlaceholderValue } from "../src/server/config/env";
+
+const execFileAsync = promisify(execFile);
+
+const SECRETS_MANAGER_PREFIX = process.env.SECRETS_MANAGER_PREFIX || "lumigift/prod";
 
 interface SecretRule {
   key: string;
@@ -160,9 +171,10 @@ export function validateProductionSecrets(env: NodeJS.ProcessEnv = process.env):
     }
 
     // Check placeholder
+    // Never echo any part of the value: it may be a real secret.
     if (isPlaceholderValue(value)) {
       errors.push(
-        `[PLACEHOLDER] ${rule.key} contains a known placeholder/default value ("${value.slice(0, 10)}..."). Placeholders are strictly forbidden in production.`
+        `[PLACEHOLDER] ${rule.key} contains a known placeholder/default value. Placeholders are strictly forbidden in production.`
       );
       continue;
     }
@@ -219,13 +231,76 @@ export function validateProductionSecrets(env: NodeJS.ProcessEnv = process.env):
   };
 }
 
+/**
+ * Reads every rule-listed variable (plus NEXTAUTH_SECRET_PREVIOUS) from
+ * Secrets Manager via the AWS CLI. Uses execFile with an argument array (no
+ * shell) and never logs secret values. A missing secret is left undefined so
+ * the validator reports it as [MISSING]; any other read failure aborts.
+ */
+async function loadSecretsFromVault(): Promise<NodeJS.ProcessEnv> {
+  const keys = [
+    ...PRODUCTION_SECRET_RULES.map((rule) => rule.key),
+    "NEXTAUTH_SECRET_PREVIOUS",
+  ];
+
+  const entries = await Promise.all(
+    keys.map(async (key) => {
+      const secretId = `${SECRETS_MANAGER_PREFIX}/${key}`;
+      try {
+        const { stdout } = await execFileAsync(
+          "aws",
+          [
+            "secretsmanager",
+            "get-secret-value",
+            "--secret-id",
+            secretId,
+            "--query",
+            "SecretString",
+            "--output",
+            "text",
+          ],
+          { maxBuffer: 64 * 1024 }
+        );
+        const value = stdout.replace(/\r?\n$/, "");
+        return [key, value || undefined] as const;
+      } catch (err) {
+        const stderr = String((err as { stderr?: unknown }).stderr ?? "");
+        if (stderr.includes("ResourceNotFoundException")) {
+          return [key, undefined] as const;
+        }
+        throw new Error(
+          `Could not read ${secretId} from Secrets Manager. Check AWS credentials and IAM read access.`
+        );
+      }
+    })
+  );
+
+  const env: NodeJS.ProcessEnv = {
+    // Target network selects which rules apply; it is configuration, not a secret.
+    STELLAR_NETWORK: process.env.STELLAR_NETWORK,
+  };
+  for (const [key, value] of entries) {
+    env[key] = value;
+  }
+  return env;
+}
+
 // CLI execution
-if (require.main === module) {
+async function main(): Promise<void> {
   console.log("🔒 Running Production Secret & Placeholder Validation Gate...");
   console.log(`🌐 Target Network: ${process.env.STELLAR_NETWORK || "testnet"}`);
+  console.log(`🗄️  Secret store:  ${SECRETS_MANAGER_PREFIX}/*`);
   console.log(`📦 NODE_ENV:       ${process.env.NODE_ENV || "development"}\n`);
 
-  const result = validateProductionSecrets();
+  let env: NodeJS.ProcessEnv;
+  try {
+    env = await loadSecretsFromVault();
+  } catch (err) {
+    console.error(`❌ ${(err as Error).message}`);
+    process.exit(1);
+  }
+
+  const result = validateProductionSecrets(env);
 
   if (result.warnings.length > 0) {
     console.log("⚠️  Warnings:");
@@ -245,4 +320,8 @@ if (require.main === module) {
   console.log(
     `✅ All ${result.checkedCount} production secrets passed validation without placeholders or security violations.`
   );
+}
+
+if (require.main === module) {
+  void main();
 }
