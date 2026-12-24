@@ -1,0 +1,190 @@
+name: Deploy Contract (Mainnet)
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+  id-token: write
+
+concurrency:
+  group: deploy-contract-mainnet-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify-release:
+    name: Verify Signed Release Tag
+    runs-on: ubuntu-latest
+    outputs:
+      release_branch: ${{ steps.branch.outputs.release_branch }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify tag is signed
+        id: verify
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF#refs/tags/}"
+          echo "Verifying signature for tag: ${TAG}"
+          if ! git tag -v "${TAG}" >/dev/null 2>&1; then
+            echo "::error::Tag ${TAG} is not a signed release tag. Mainnet deployment aborted."
+            exit 1
+          fi
+          echo "Tag ${TAG} signature verified."
+
+      - name: Determine release branch and version
+        id: branch
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF#refs/tags/}"
+          VERSION="${TAG#v}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          # Release branch follows the release/vX.Y convention; fall back to main.
+          MAJOR_MINOR="$(echo "${VERSION}" | awk -F. '{print $1"."$2}')"
+          if git show-ref --verify --quiet "refs/remotes/origin/release/v${MAJOR_MINOR}"; then
+            RELEASE_BRANCH="release/v${MAJOR_MINOR}"
+          else
+            RELEASE_BRANCH="main"
+          fi
+          echo "release_branch=${RELEASE_BRANCH}" >> "$GITHUB_OUTPUT"
+          echo "Release branch: ${RELEASE_BRANCH}"
+
+      - name: Set version output
+        id: version
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF#refs/tags/}"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+  deploy-mainnet:
+    name: Deploy Contract (Mainnet)
+    needs: verify-release
+    runs-on: ubuntu-latest
+    # Protected environment requiring approval from two maintainers.
+    environment:
+      name: contract-mainnet
+      url: https://github.com/${{ github.repository }}/releases/tag/${{ github.ref_name }}
+    steps:
+      - name: Checkout release branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify-release.outputs.release_branch }}
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_BOT_TOKEN }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Fetch deployer private key from vault
+        id: fetch-key
+        env:
+          VAULT_ADDR: ${{ secrets.VAULT_ADDR }}
+          VAULT_TOKEN: ${{ secrets.VAULT_TOKEN }}
+          VAULT_SECRET_PATH: ${{ secrets.MAINNET_DEPLOYER_KEY_PATH }}
+        run: |
+          set -euo pipefail
+          if [ -n "${VAULT_ADDR:-}" ] && [ -n "${VAULT_TOKEN:-}" ] && [ -n "${VAULT_SECRET_PATH:-}" ]; then
+            KEY="$(curl -sSf -H "X-Vault-Token: ${VAULT_TOKEN}" \
+              "${VAULT_ADDR}/v1/${VAULT_SECRET_PATH}" | jq -r '.data.data.private_key // .data.private_key // empty')"
+          else
+            KEY="${MAINNET_DEPLOYER_PRIVATE_KEY:-}"
+          fi
+          if [ -z "${KEY}" ]; then
+            echo "::error::Deployer private key not available from vault or secrets."
+            exit 1
+          fi
+          # Mask the secret so it is never printed in logs.
+          echo "::add-mask::${KEY}"
+          echo "::add-mask::${MAINNET_DEPLOYER_PRIVATE_KEY:-}"
+          echo "private_key=${KEY}" >> "$GITHUB_OUTPUT"
+        env:
+          MAINNET_DEPLOYER_PRIVATE_KEY: ${{ secrets.MAINNET_DEPLOYER_PRIVATE_KEY }}
+
+      - name: Deploy contract to mainnet
+        id: deploy
+        env:
+          STELLAR_NETWORK: mainnet
+          STELLAR_RPC_URL: ${{ secrets.MAINNET_RPC_URL }}
+          STELLAR_NETWORK_PASSPHRASE: ${{ secrets.MAINNET_NETWORK_PASSPHRASE }}
+          DEPLOYER_PRIVATE_KEY: ${{ steps.fetch-key.outputs.private_key }}
+        run: |
+          set -euo pipefail
+          # Never echo the private key; the script reads it from the environment.
+          CONTRACT_ID="$(npx ts-node scripts/deploy-contract.ts --network mainnet --json | jq -r '.contractId')"
+          if [ -z "${CONTRACT_ID}" ] || [ "${CONTRACT_ID}" = "null" ]; then
+            echo "::error::Deployment did not return a contract ID."
+            exit 1
+          fi
+          echo "contract_id=${CONTRACT_ID}" >> "$GITHUB_OUTPUT"
+          echo "Deployed mainnet contract: ${CONTRACT_ID}"
+
+      - name: Update .contract-ids.json
+        env:
+          CONTRACT_ID: ${{ steps.deploy.outputs.contract_id }}
+          VERSION: ${{ needs.verify-release.outputs.version }}
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("fs");
+            const path = ".contract-ids.json";
+            const data = fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, "utf8")) : {};
+            data.mainnet = data.mainnet || {};
+            data.mainnet.escrow = process.env.CONTRACT_ID;
+            data.mainnet.version = process.env.VERSION;
+            data.mainnet.deployedAt = new Date().toISOString();
+            fs.writeFileSync(path, JSON.stringify(data, null, 2) + "\n");
+          '
+          cat .contract-ids.json
+
+      - name: Commit updated contract IDs to release branch
+        env:
+          RELEASE_BRANCH: ${{ needs.verify-release.outputs.release_branch }}
+          CONTRACT_ID: ${{ steps.deploy.outputs.contract_id }}
+          VERSION: ${{ needs.verify-release.outputs.version }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add .contract-ids.json
+          if git diff --cached --quiet; then
+            echo "No changes to .contract-ids.json; skipping commit."
+          else
+            git commit -m "chore(contract): record mainnet escrow contract ${CONTRACT_ID} for v${VERSION}"
+            git push origin "HEAD:${RELEASE_BRANCH}"
+          fi
+
+      - name: Run post-deploy smoke test
+        env:
+          STELLAR_NETWORK: mainnet
+          STELLAR_RPC_URL: ${{ secrets.MAINNET_RPC_URL }}
+          STELLAR_NETWORK_PASSPHRASE: ${{ secrets.MAINNET_NETWORK_PASSPHRASE }}
+          CONTRACT_ID: ${{ steps.deploy.outputs.contract_id }}
+        run: npm run contract:smoke -- --network mainnet --contract-id "${CONTRACT_ID}"
+
+      - name: Deployment summary
+        if: always()
+        env:
+          CONTRACT_ID: ${{ steps.deploy.outputs.contract_id }}
+          VERSION: ${{ needs.verify-release.outputs.version }}
+        run: |
+          {
+            echo "## Mainnet Contract Deployment"
+            echo ""
+            echo "- **Version:** v${VERSION}"
+            echo "- **Contract ID:** ${CONTRACT_ID:-<none>}"
+            echo "- **Status:** ${{ job.status }}"
+            echo ""
+            echo "Rollback procedure: see \`docs/contract-release-runbook.md\`."
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -12,6 +12,29 @@ const DEFAULT_PAGE_SIZE = 25;
 const MAX_PAGE_SIZE = 100;
 
 /**
+ * Statuses accepted by the admin gifts `status` filter, including the
+ * `scheduler_failed` dead-letter state used by the unlock/expiry schedulers.
+ */
+const ALLOWED_STATUSES: readonly GiftStatus[] = [
+  "pending",
+  "locked",
+  "unlocked",
+  "expired",
+  "cancelled",
+  "scheduler_failed",
+];
+
+/**
+ * Parse a search param as a supported gift status.
+ * Returns `undefined` when the param is absent or not a known status.
+ */
+function parseStatus(value: string | null): GiftStatus | undefined {
+  if (value === null || value.trim() === "") return undefined;
+  const normalized = value.trim() as GiftStatus;
+  return ALLOWED_STATUSES.includes(normalized) ? normalized : undefined;
+}
+
+/**
  * Parse a search param as a finite positive integer.
  * Returns `undefined` when the param is absent or invalid.
  */
@@ -46,7 +69,7 @@ export const GET = withErrorHandler(async (req: NextRequest) => {
 
   const filters = {
     search: searchParams.get("search") ?? undefined,
-    status: (searchParams.get("status") as GiftStatus) ?? undefined,
+    status: parseStatus(searchParams.get("status")),
     from: searchParams.get("from") ?? undefined,
     to: searchParams.get("to") ?? undefined,
     cursor,
