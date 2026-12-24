@@ -12,24 +12,22 @@
  */
 import { NextRequest, NextResponse } from "next/server";
 import { encode } from "next-auth/jwt";
-import { withErrorHandler, AppError, ERROR_CODES } from "@/server/middleware";
+import { withErrorHandler, AppError, ERROR_CODES, validateBody } from "@/server/middleware";
 import pool from "@/lib/db";
-import { normalizePhone } from "@/lib/phone";
 import { verifyAuthentication } from "@/lib/webauthn";
 import { setSessionCookie } from "@/lib/auth-cookies";
 import type { AuthenticationResponseJSON } from "@simplewebauthn/server";
+import { webauthnLoginVerifySchema } from "@/types/schemas";
 import type { ApiResponse } from "@/types";
 
 // Matches the default NextAuth JWT session maxAge (30 days).
 const SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 
 export const POST = withErrorHandler(async (req: NextRequest) => {
-  const body = await req.json().catch(() => null);
-  const phone = typeof body?.phone === "string" ? normalizePhone(body.phone) : null;
-  const response = body?.response as AuthenticationResponseJSON | undefined;
-  if (!phone || !response || typeof response.id !== "string") {
-    throw new AppError(ERROR_CODES.VALIDATION_ERROR, "phone and response are required", 400);
-  }
+  const parsed = await validateBody(req, webauthnLoginVerifySchema);
+  if (!parsed.success) return parsed.response;
+  const { phone } = parsed.data;
+  const response = parsed.data.response as unknown as AuthenticationResponseJSON;
 
   const { rows } = await pool.query<{ id: string; phone: string }>(
     "SELECT id, phone FROM users WHERE phone = $1",

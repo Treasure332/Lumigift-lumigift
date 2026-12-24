@@ -1,28 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { withErrorHandler, rateLimit } from "@/server/middleware";
+import { withErrorHandler, rateLimit, validateQuery } from "@/server/middleware";
 import { requireAdmin } from "@/server/middleware/admin";
-import {
-  adminListGifts,
-  type AdminGiftPage,
-} from "@/server/services/admin-gift.service";
+import { adminListGifts, type AdminGiftPage } from "@/server/services/admin-gift.service";
 import { createAuditLog } from "@/server/services/audit.service";
+import { adminGiftsQuerySchema } from "@/types/schemas";
 import type { ApiResponse, GiftStatus } from "@/types";
-
-const DEFAULT_PAGE_SIZE = 25;
-const MAX_PAGE_SIZE = 100;
-
-/**
- * Parse a search param as a finite positive integer.
- * Returns `undefined` when the param is absent or invalid.
- */
-function parsePositiveInt(value: string | null): number | undefined {
-  if (value === null || value.trim() === "") return undefined;
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 1) {
-    return undefined;
-  }
-  return parsed;
-}
 
 export const GET = withErrorHandler(async (req: NextRequest) => {
   const auth = await requireAdmin();
@@ -36,24 +18,12 @@ export const GET = withErrorHandler(async (req: NextRequest) => {
     );
   }
 
-  const { searchParams } = req.nextUrl;
-
-  const page = parsePositiveInt(searchParams.get("page"));
-  const requestedPageSize = parsePositiveInt(searchParams.get("pageSize"));
-  const pageSize = Math.min(requestedPageSize ?? DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE);
-  const cursor = searchParams.get("cursor") || undefined;
-  const includeDeleted = searchParams.get("includeDeleted") === "true";
-
+  const query = validateQuery(req.nextUrl.searchParams, adminGiftsQuerySchema);
+  if (!query.success) return query.response;
   const filters = {
-    search: searchParams.get("search") ?? undefined,
-    status: (searchParams.get("status") as GiftStatus) ?? undefined,
-    from: searchParams.get("from") ?? undefined,
-    to: searchParams.get("to") ?? undefined,
-    cursor,
-    page,
-    pageSize,
-    limit: pageSize,
-    includeDeleted,
+    ...query.data,
+    status: query.data.status as GiftStatus | undefined,
+    limit: query.data.pageSize,
   };
 
   const result = adminListGifts(filters);

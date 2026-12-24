@@ -13,14 +13,14 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
-import { z } from "zod";
 import pool from "@/lib/db";
 import { authOptions } from "@/lib/auth";
 import { clearSessionCookie } from "@/lib/auth-cookies";
-import { withErrorHandler, withCsrf } from "@/server/middleware";
+import { withErrorHandler, withCsrf, validateBody } from "@/server/middleware";
 import { getPreferences } from "@/server/services/notification-preferences.service";
 import { deleteUserData } from "@/server/services/privacy.service";
 import { AppError } from "@/server/errors";
+import { confirmOtpSchema, updateUserPreferencesSchema } from "@/types/schemas";
 import type { ApiResponse } from "@/types";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -41,19 +41,6 @@ interface UserMeResponse {
     enabled: boolean;
   }>;
 }
-
-// ─── Validation schemas ───────────────────────────────────────────────────────
-
-const deleteSchema = z.object({
-  confirmOtp: z.string().regex(/^\d{6}$/, "Enter the 6-digit confirmation code"),
-});
-
-const patchSchema = z
-  .object({
-    theme: z.enum(["dark", "light"]).optional(),
-  })
-  .strict()
-  .refine((v) => v.theme !== undefined, { message: "No updatable preferences provided" });
 
 // ─── GET ──────────────────────────────────────────────────────────────────────
 
@@ -122,23 +109,8 @@ export const PATCH = withErrorHandler(
       );
     }
 
-    let body: unknown;
-    try {
-      body = await req.json();
-    } catch {
-      return NextResponse.json<ApiResponse<never>>(
-        { success: false, error: "Invalid JSON body", code: "VALIDATION_ERROR" },
-        { status: 400 }
-      );
-    }
-
-    const parsed = patchSchema.safeParse(body);
-    if (!parsed.success) {
-      return NextResponse.json<ApiResponse<never>>(
-        { success: false, error: parsed.error.issues[0].message, code: "VALIDATION_ERROR" },
-        { status: 400 }
-      );
-    }
+    const parsed = await validateBody(req, updateUserPreferencesSchema);
+    if (!parsed.success) return parsed.response;
 
     // jsonb_set merges into the existing JSON so future preference keys are not clobbered.
     const result = await pool.query<{ theme: string }>(
@@ -181,23 +153,8 @@ export const DELETE = withErrorHandler(
     const phone = sessionUser.phone;
 
     // ── Parse and validate body ──────────────────────────────────────────
-    let body: unknown;
-    try {
-      body = await req.json();
-    } catch {
-      return NextResponse.json<ApiResponse<never>>(
-        { success: false, error: "Invalid JSON body", code: "VALIDATION_ERROR" },
-        { status: 400 }
-      );
-    }
-
-    const parsed = deleteSchema.safeParse(body);
-    if (!parsed.success) {
-      return NextResponse.json<ApiResponse<never>>(
-        { success: false, error: parsed.error.issues[0].message, code: "VALIDATION_ERROR" },
-        { status: 400 }
-      );
-    }
+    const parsed = await validateBody(req, confirmOtpSchema);
+    if (!parsed.success) return parsed.response;
 
     const { confirmOtp } = parsed.data;
 

@@ -8,7 +8,13 @@ import {
   getGiftsBySenderPage,
 } from "@/server/services/gift.service";
 import { decodeGiftCursor, encodeGiftCursor } from "@/server/services/gift-cursor";
-import { withErrorHandler, withCsrf, withBodySizeLimit } from "@/server/middleware";
+import {
+  withErrorHandler,
+  withCsrf,
+  withBodySizeLimit,
+  validateBody,
+  validateQuery,
+} from "@/server/middleware";
 import { normalizePhone } from "@/lib/phone";
 import {
   checkIdempotencyKey,
@@ -35,18 +41,16 @@ export const GET = withErrorHandler(async (req: NextRequest) => {
   const userId = (session.user as { id: string }).id;
   const { searchParams } = req.nextUrl;
 
-  const filterResult = giftFilterSchema.safeParse({
-    status: searchParams.get("status") ?? undefined,
-    from: searchParams.get("from") ?? undefined,
-    to: searchParams.get("to") ?? undefined,
-    q: searchParams.get("search") ?? searchParams.get("q") ?? undefined,
-  });
-  if (!filterResult.success) {
-    return NextResponse.json<ApiResponse<never>>(
-      { success: false, error: "Invalid gift filters", code: "VALIDATION_ERROR" },
-      { status: 400 }
-    );
-  }
+  const filterResult = validateQuery(
+    {
+      status: searchParams.get("status") ?? undefined,
+      from: searchParams.get("from") ?? undefined,
+      to: searchParams.get("to") ?? undefined,
+      q: searchParams.get("search") ?? searchParams.get("q") ?? undefined,
+    },
+    giftFilterSchema
+  );
+  if (!filterResult.success) return filterResult.response;
   const filters = filterResult.data;
 
   // Offset-based pagination (page + limit)
