@@ -6,17 +6,15 @@
  * Issue #346 — Biometric authentication via WebAuthn.
  */
 import { NextRequest, NextResponse } from "next/server";
-import { withErrorHandler, AppError, ERROR_CODES } from "@/server/middleware";
+import { withErrorHandler, AppError, ERROR_CODES, validateBody } from "@/server/middleware";
+import { webauthnLoginOptionsSchema } from "@/types/schemas";
 import pool from "@/lib/db";
-import { normalizePhone } from "@/lib/phone";
 import { createAuthenticationOptions } from "@/lib/webauthn";
 
 export const POST = withErrorHandler(async (req: NextRequest) => {
-  const body = await req.json().catch(() => null);
-  const phone = typeof body?.phone === "string" ? normalizePhone(body.phone) : null;
-  if (!phone) {
-    throw new AppError(ERROR_CODES.VALIDATION_ERROR, "A valid phone number is required", 400);
-  }
+  const parsed = await validateBody(req, webauthnLoginOptionsSchema);
+  if (!parsed.success) return parsed.response;
+  const { phone } = parsed.data;
 
   const { rows } = await pool.query<{ id: string }>("SELECT id FROM users WHERE phone = $1", [
     phone,

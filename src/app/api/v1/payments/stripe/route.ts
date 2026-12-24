@@ -27,7 +27,8 @@ import { authOptions } from "@/lib/auth";
 import { createPaymentIntent, ngnToUsd } from "@/lib/stripe";
 import { getExchangeRate } from "@/server/services/exchange-rate.service";
 import { getGiftById } from "@/server/services/gift.service";
-import { withErrorHandler, withCsrf } from "@/server/middleware";
+import { withErrorHandler, withCsrf, validateBody } from "@/server/middleware";
+import { stripePaymentSchema } from "@/types/schemas";
 import type { ApiResponse } from "@/types";
 
 export const POST = withErrorHandler(
@@ -40,16 +41,9 @@ export const POST = withErrorHandler(
       );
     }
 
-    const body = await req.json().catch(() => null);
-    const giftId: string | undefined = body?.giftId;
-    const amountNgnRaw: unknown = body?.amountNgn;
-
-    if (!giftId || typeof giftId !== "string") {
-      return NextResponse.json<ApiResponse<never>>(
-        { success: false, error: "giftId is required" },
-        { status: 400 }
-      );
-    }
+    const parsed = await validateBody(req, stripePaymentSchema);
+    if (!parsed.success) return parsed.response;
+    const { giftId } = parsed.data;
 
     // Validate the gift exists and belongs to this sender.
     const gift = await getGiftById(giftId);
@@ -75,7 +69,6 @@ export const POST = withErrorHandler(
     // Use the gift's NGN amount; ignore any amount passed in the body to
     // prevent manipulation.
     const amountNgn = gift.amountNgn;
-    void amountNgnRaw; // unused — amount comes from the gift record
 
     // Fetch live exchange rate.
     const { ngnPerUsdc } = await getExchangeRate();

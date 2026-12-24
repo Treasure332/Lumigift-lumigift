@@ -8,8 +8,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { withAuth, withErrorHandler, AppError, ERROR_CODES } from "@/server/middleware";
+import { withAuth, withErrorHandler, validateBody } from "@/server/middleware";
 import { createSupportCase, listSupportCases } from "@/server/services/support.service";
+import { createSupportCaseSchema } from "@/types/schemas";
 import type { ApiResponse, SupportCase } from "@/types";
 
 /**
@@ -25,22 +26,11 @@ export const POST = withErrorHandler(
     const session = await getServerSession(authOptions);
     const userId = (session!.user as { id: string }).id;
 
-    const body = await req.json().catch(() => null);
+    const parsed = await validateBody(req, createSupportCaseSchema);
+    if (!parsed.success) return parsed.response;
+    const { giftId, reason, details } = parsed.data;
 
-    if (!body) {
-      throw new AppError(ERROR_CODES.VALIDATION_ERROR, "Invalid request body", 400);
-    }
-    if (body.giftId !== undefined && (typeof body.giftId !== "string" || !body.giftId.trim())) {
-      throw new AppError(ERROR_CODES.VALIDATION_ERROR, "giftId must be a non-empty string", 400);
-    }
-    if (typeof body.reason !== "string" || !body.reason.trim()) {
-      throw new AppError(ERROR_CODES.VALIDATION_ERROR, "reason is required", 400);
-    }
-
-    const details: string | undefined =
-      typeof body.details === "string" ? body.details.trim() || undefined : undefined;
-
-    const supportCase = createSupportCase(userId, body.giftId?.trim(), body.reason.trim(), details);
+    const supportCase = createSupportCase(userId, giftId, reason, details || undefined);
 
     return NextResponse.json<ApiResponse<SupportCase>>(
       { success: true, data: supportCase },

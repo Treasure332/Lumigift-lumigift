@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { withErrorHandler, rateLimit, ERROR_CODES } from "@/server/middleware";
+import { withErrorHandler, rateLimit, ERROR_CODES, validateBody } from "@/server/middleware";
 import { requireAdmin } from "@/server/middleware/admin";
 import { adminGetGift } from "@/server/services/admin-gift.service";
 import { setGiftGracePeriod } from "@/server/services/scheduler.service";
 import { createAuditLog, getAuditLogsForResource } from "@/server/services/audit.service";
+import { giftGracePeriodSchema } from "@/types/schemas";
 import type { ApiResponse, Gift } from "@/types";
 
 export const GET = withErrorHandler(async (req: NextRequest, context: unknown) => {
@@ -81,15 +82,9 @@ export const PATCH = withErrorHandler(async (req: NextRequest, context: unknown)
   if (auth instanceof NextResponse) return auth;
 
   const { params } = context as { params: { id: string } };
-  const body = (await req.json().catch(() => null)) as { graceDays?: unknown } | null;
-  const graceDays = body?.graceDays;
-
-  if (typeof graceDays !== "number" || !Number.isInteger(graceDays) || graceDays < 0) {
-    return NextResponse.json<ApiResponse<never>>(
-      { success: false, error: "graceDays must be a non-negative integer" },
-      { status: 400 }
-    );
-  }
+  const parsed = await validateBody(req, giftGracePeriodSchema);
+  if (!parsed.success) return parsed.response;
+  const { graceDays } = parsed.data;
 
   const updated = await setGiftGracePeriod(params.id, graceDays);
   if (!updated) {

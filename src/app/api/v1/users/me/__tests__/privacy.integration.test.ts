@@ -33,6 +33,7 @@ jest.mock("@/lib/db", () => ({
 }));
 jest.mock("@/lib/otp", () => ({ verifyOtp: (...args: unknown[]) => mockVerifyOtp(...args) }));
 jest.mock("@/server/middleware", () => ({
+  validateBody: jest.requireActual("@/server/middleware/validate").validateBody,
   withErrorHandler: (handler: unknown) => handler,
   withCsrf: (handler: unknown) => handler,
   rateLimit: () => true,

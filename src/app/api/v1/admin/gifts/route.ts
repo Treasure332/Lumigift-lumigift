@@ -1,11 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { withErrorHandler, rateLimit } from "@/server/middleware";
+import { withErrorHandler, rateLimit, validateQuery } from "@/server/middleware";
 import { requireAdmin } from "@/server/middleware/admin";
-import {
-  adminListGifts,
-  type AdminGiftPage,
-} from "@/server/services/admin-gift.service";
+import { adminListGifts, type AdminGiftPage } from "@/server/services/admin-gift.service";
 import { createAuditLog } from "@/server/services/audit.service";
+import { adminGiftsQuerySchema } from "@/types/schemas";
 import type { ApiResponse, GiftStatus } from "@/types";
 
 const DEFAULT_PAGE_SIZE = 25;
@@ -59,14 +57,8 @@ export const GET = withErrorHandler(async (req: NextRequest) => {
     );
   }
 
-  const { searchParams } = req.nextUrl;
-
-  const page = parsePositiveInt(searchParams.get("page"));
-  const requestedPageSize = parsePositiveInt(searchParams.get("pageSize"));
-  const pageSize = Math.min(requestedPageSize ?? DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE);
-  const cursor = searchParams.get("cursor") || undefined;
-  const includeDeleted = searchParams.get("includeDeleted") === "true";
-
+  const query = validateQuery(req.nextUrl.searchParams, adminGiftsQuerySchema);
+  if (!query.success) return query.response;
   const filters = {
     search: searchParams.get("search") ?? undefined,
     status: parseStatus(searchParams.get("status")),
