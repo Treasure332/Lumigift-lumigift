@@ -19,6 +19,8 @@ export function GiftReactionForm({ giftId, existing }: Props) {
   const [message, setMessage] = useState(existing?.message ?? "");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Guards against rapid double-clicks before React re-renders the disabled button.
+  const inFlightRef = useRef(false);
 
   async function handleReact(selectedEmoji: string) {
     setEmoji(selectedEmoji);

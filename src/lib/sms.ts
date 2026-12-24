@@ -201,11 +201,12 @@ export async function sendOtp(phone: string): Promise<string> {
 
 /**
  * Sends a gift invitation SMS to an unregistered recipient.
- * The invitation includes a link to claim the gift after registering.
+ * The invitation link carries a signed JWT; opening it starts the phone-OTP
+ * claim flow, so no account needs to exist beforehand (issue #723).
  *
  * @param phone - E.164-formatted destination phone number.
- * @param invitationToken - The invitation token for the gift.
- * @param recipientName - The name of the person sending the gift.
+ * @param invitationToken - The signed invitation JWT for the gift.
+ * @param senderName - The name of the person sending the gift.
  * @returns Resolves when the SMS has been dispatched to Termii.
  * @throws If the Termii API returns a non-2xx response after retries.
  */
@@ -214,15 +215,15 @@ export async function sendGiftInvitation(
   invitationToken: string,
   senderName: string
 ): Promise<void> {
-  const claimLink = `${serverConfig.app.url}/auth/register?invitation=${encodeURIComponent(invitationToken)}`;
+  const claimLink = `${serverConfig.app.url}/claim/${encodeURIComponent(invitationToken)}`;
 
   await sendWithRetry({
     to: phone,
     from: serverConfig.termii.senderId,
     sms:
-      `${senderName} sent you a gift on Lumigift! ðŸŽ\n` +
-      `Register to claim it: ${claimLink}\n` +
-      `Valid for 30 days.`,
+      `${senderName} sent you a gift on Lumigift! 🎁\n` +
+      `Claim it with your phone number: ${claimLink}\n` +
+      `Link is valid for 7 days and works once.`,
     type: "plain",
     channel: "generic",
     api_key: serverConfig.termii.apiKey,
@@ -335,6 +336,10 @@ export async function sendAccountDeletionAlert(phone: string, cancelUrl: string)
   });
 }
 
+/**
+ * Sent when a gift expires without being claimed. Tells the recipient the
+ * claim deadline before the funds are refunded to the sender.
+ */
 export async function sendExpiryGraceReminder(
   phone: string,
   amountUsdc: string,

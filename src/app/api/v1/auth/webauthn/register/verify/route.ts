@@ -12,7 +12,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { withAuth, withErrorHandler, AppError, ERROR_CODES } from "@/server/middleware";
+import {
+  withAuth,
+  withErrorHandler,
+  AppError,
+  ERROR_CODES,
+  validateBody,
+} from "@/server/middleware";
+import { webauthnRegisterVerifySchema } from "@/types/schemas";
 import { verifyRegistration, consumeRegistrationChallenge } from "@/lib/webauthn";
 import { verifyPhoneOtpToken } from "@/lib/phone-otp";
 
@@ -24,16 +31,9 @@ export const POST = withErrorHandler(
     const session = await getServerSession(authOptions);
     const userId = (session!.user as { id: string }).id;
 
-    const body = await req.json().catch(() => null);
-    if (
-      !body ||
-      typeof body !== "object" ||
-      typeof body.id !== "string" ||
-      typeof body.phoneOtpToken !== "string" ||
-      body.phoneOtpToken.length === 0
-    ) {
-      throw new AppError(ERROR_CODES.VALIDATION_ERROR, GENERIC_REGISTRATION_ERROR, 400);
-    }
+    const parsed = await validateBody(req, webauthnRegisterVerifySchema);
+    if (!parsed.success) return parsed.response;
+    const body = parsed.data;
 
     // Registration requires phone OTP confirmation before any credential is stored.
     let otpConfirmed = false;
@@ -64,7 +64,10 @@ export const POST = withErrorHandler(
 
     let verified = false;
     try {
-      verified = await verifyRegistration(userId, body);
+      verified = await verifyRegistration(
+        userId,
+        body as unknown as Parameters<typeof verifyRegistration>[1]
+      );
     } catch {
       // Swallow internal WebAuthn error details; never forward them to the client.
       verified = false;

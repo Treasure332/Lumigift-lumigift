@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { withErrorHandler, withCsrf } from "@/server/middleware";
+import { withErrorHandler, withCsrf, validateBody } from "@/server/middleware";
 import { fulfilWishlist, fulfilWishlistSchema } from "@/server/services/wishlist.service";
 import type { Wishlist } from "@/server/services/wishlist.service";
 import type { ApiResponse } from "@/types";
@@ -20,13 +20,8 @@ export const POST = withErrorHandler(
       );
     }
 
-    const parsed = fulfilWishlistSchema.safeParse(await req.json().catch(() => null));
-    if (!parsed.success) {
-      return NextResponse.json<ApiResponse<never>>(
-        { success: false, error: parsed.error.issues[0]?.message ?? "Invalid request" },
-        { status: 400 }
-      );
-    }
+    const parsed = await validateBody(req, fulfilWishlistSchema);
+    if (!parsed.success) return parsed.response;
 
     const { params } = context as { params: { slug: string } };
     const userId = (session.user as { id: string }).id;

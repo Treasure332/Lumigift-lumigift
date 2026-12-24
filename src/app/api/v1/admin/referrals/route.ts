@@ -8,7 +8,7 @@
  * Issue #649 — Structured audit log for admin actions.
  */
 import { NextRequest, NextResponse } from "next/server";
-import { withErrorHandler } from "@/server/middleware";
+import { withErrorHandler, validateQuery } from "@/server/middleware";
 import { requireAdmin } from "@/server/middleware/admin";
 import { setPrivateNoStore } from "@/lib/cache";
 import {
@@ -16,15 +16,16 @@ import {
   type ReferralAttribution,
 } from "@/server/services/referral.service";
 import { createAuditLog } from "@/server/services/audit.service";
+import { adminReferralsQuerySchema } from "@/types/schemas";
 import type { ApiResponse } from "@/types";
 
 export const GET = withErrorHandler(async (req: NextRequest) => {
   const auth = await requireAdmin();
   if (auth instanceof NextResponse) return auth;
 
-  const { searchParams } = new URL(req.url);
-  const limit = parseInt(searchParams.get("limit") ?? "50", 10) || 50;
-  const offset = parseInt(searchParams.get("offset") ?? "0", 10) || 0;
+  const query = validateQuery(req.nextUrl.searchParams, adminReferralsQuerySchema);
+  if (!query.success) return query.response;
+  const { limit, offset } = query.data;
 
   const referrals = await getReferralAttribution(limit, offset);
 

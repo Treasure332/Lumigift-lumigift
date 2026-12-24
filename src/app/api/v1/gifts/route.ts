@@ -7,8 +7,15 @@ import {
   getGiftsBySenderPaginated,
   getGiftsBySenderPage,
 } from "@/server/services/gift.service";
+import { searchGiftsBySender } from "@/server/services/gift-search.service";
 import { decodeGiftCursor, encodeGiftCursor } from "@/server/services/gift-cursor";
-import { withErrorHandler, withCsrf, withBodySizeLimit } from "@/server/middleware";
+import {
+  withErrorHandler,
+  withCsrf,
+  withBodySizeLimit,
+  validateBody,
+  validateQuery,
+} from "@/server/middleware";
 import { normalizePhone } from "@/lib/phone";
 import {
   checkIdempotencyKey,
@@ -35,18 +42,16 @@ export const GET = withErrorHandler(async (req: NextRequest) => {
   const userId = (session.user as { id: string }).id;
   const { searchParams } = req.nextUrl;
 
-  const filterResult = giftFilterSchema.safeParse({
-    status: searchParams.get("status") ?? undefined,
-    from: searchParams.get("from") ?? undefined,
-    to: searchParams.get("to") ?? undefined,
-    q: searchParams.get("search") ?? searchParams.get("q") ?? undefined,
-  });
-  if (!filterResult.success) {
-    return NextResponse.json<ApiResponse<never>>(
-      { success: false, error: "Invalid gift filters", code: "VALIDATION_ERROR" },
-      { status: 400 }
-    );
-  }
+  const filterResult = validateQuery(
+    {
+      status: searchParams.get("status") ?? undefined,
+      from: searchParams.get("from") ?? undefined,
+      to: searchParams.get("to") ?? undefined,
+      q: searchParams.get("search") ?? searchParams.get("q") ?? undefined,
+    },
+    giftFilterSchema
+  );
+  if (!filterResult.success) return filterResult.response;
   const filters = filterResult.data;
 
   // Offset-based pagination (page + limit)
@@ -77,6 +82,25 @@ export const GET = withErrorHandler(async (req: NextRequest) => {
     MAX_LIMIT,
     Math.max(1, parseInt(searchParams.get("pageSize") ?? "10", 10) || 10)
   );
+
+  // Full-text search via pg_trgm GIN index, scoped to the authenticated sender.
+  const query = filters.q?.trim();
+  if (query) {
+    const searchPage = await searchGiftsBySender(userId, query, cursor, pageSize, {
+      status: filters.status,
+      from: filters.from,
+      to: filters.to,
+    });
+    return NextResponse.json<ApiResponse<GiftPage>>({
+      success: true,
+      data: {
+        gifts: searchPage.gifts,
+        total: searchPage.total,
+        nextCursor: searchPage.nextCursor ? encodeGiftCursor(userId, searchPage.nextCursor) : null,
+      },
+    });
+  }
+
   const page = await getGiftsBySenderPaginated(userId, cursor, pageSize, filters);
   return NextResponse.json<ApiResponse<GiftPage>>({
     success: true,

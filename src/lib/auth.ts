@@ -68,6 +68,18 @@ async function handleDeviceCheck(
   }
 }
 
+const isProd = process.env.NODE_ENV === "production";
+
+// Cookie security flags — enforced in production, relaxed locally so HTTP dev
+// server works without HTTPS.
+const secureCookieOptions = {
+  httpOnly: true,
+  sameSite: "strict" as const,
+  secure: isProd,
+  path: "/",
+};
+
+/** NextAuth configuration: JWT sessions with rotating refresh tokens and strict, HTTP-only cookies. */
 export const authOptions: NextAuthOptions = {
   session: { strategy: "jwt" },
   jwt: jwtRotationOptions,

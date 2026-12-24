@@ -134,7 +134,11 @@ No `AWS_ACCESS_KEY_ID` or `AWS_SECRET_ACCESS_KEY` secrets are needed.
 | `private_subnet_ids`  | `list(string)` | **Yes**  | Private subnet IDs for RDS and ElastiCache                   |
 | `db_instance_class`   | `string`       | No       | RDS instance class (default: `db.t4g.micro`)                 |
 | `db_password`         | `string`       | **Yes**  | RDS master password — supply as `TF_VAR_db_password`         |
+| `db_backup_retention_period` | `number` | No       | Days of automated RDS backups to retain (default: `7`)       |
+| `db_kms_key_arn`      | `string`       | No       | Customer-managed KMS key for RDS storage encryption (defaults to the AWS-managed `aws/rds` key) |
 | `redis_node_type`     | `string`       | No       | ElastiCache node type (default: `cache.t4g.micro`)           |
+| `redis_auth_token`    | `string`       | **Yes**  | ElastiCache AUTH token (16–128 chars, no `@`/`"`/`/`) — supply as `TF_VAR_redis_auth_token` |
+| `redis_transit_encryption` | `bool`    | No       | Enforce TLS in transit for Redis (default: `true`)           |
 | `app_image`           | `string`       | **Yes**  | ECR image URI for the Next.js app                            |
 | `domain_name`         | `string`       | **Yes**  | Root domain in Route 53 (e.g. `lumigift.app`)                |
 | `ops_alert_email`     | `string`       | No       | Email for backup failure SNS alerts                          |
@@ -142,7 +146,30 @@ No `AWS_ACCESS_KEY_ID` or `AWS_SECRET_ACCESS_KEY` secrets are needed.
 | `github_repo`         | `string`       | No       | GitHub repo name (default: `Lumigift-lumigift`)              |
 | `tf_state_kms_key_id` | `string`       | **Yes**  | Pre-created KMS key ID for state encryption (bootstrap step) |
 
-All sensitive variables (`db_password`, `tf_state_kms_key_id`) should be supplied via environment variables (`TF_VAR_*`), never in committed files.
+All sensitive variables (`db_password`, `redis_auth_token`, `tf_state_kms_key_id`) should be supplied via environment variables (`TF_VAR_*`), never in committed files.
+
+### Pinned provider versions
+
+Provider versions are pinned exactly in `versions.tf` (no floating `~> latest` constraints) so that plans are reproducible across local runs and CI:
+
+```hcl
+terraform {
+  required_version = ">= 1.6.0"
+
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "5.60.0"
+    }
+    random = {
+      source  = "hashicorp/random"
+      version = "3.6.2"
+    }
+  }
+}
+```
+
+Bump these versions deliberately in a dedicated PR and re-run `terraform plan` against staging before merging.
 
 ---
 
@@ -245,6 +272,77 @@ aws dynamodb create-table \
 
 ---
 
+## Managed Data Services
+
+### PostgreSQL (RDS)
+
+The managed PostgreSQL instance is defined by `aws_db_instance.postgres` in `main.tf`:
+
+| Setting | Value | Notes |
+|---------|-------|-------|
+| Engine | `postgres` (pinned major version) | Minor upgrades applied automatically |
+| Instance class | `var.db_instance_class` | Default `db.t4g.micro` |
+| Storage encryption | `storage_encrypted = true` | Uses `var.db_kms_key_arn` when set, otherwise the AWS-managed `aws/rds` key |
+| Backup retention | `var.db_backup_retention_period` | Default `7` days; set to `0` only for throwaway environments |
+| Automated backups | `backup_window` / `maintenance_window` | Off-peak UTC windows |
+| Deletion protection | `deletion_protection = true` in `prod` | Prevents accidental `terraform destroy` |
+| Public access | `publicly_accessible = false` | Private subnets only |
+| Subnet group | `aws_db_subnet_group.postgres` | Uses `var.private_subnet_ids` |
+| Security group | `aws_security_group.rds` | Ingress on `5432` from the app SG only |
+
+Provisioning steps:
+
+```bash
+export TF_VAR_db_password="<secure-random-password>"
+# Optional: bring your own KMS key for storage encryption
+export TF_VAR_db_kms_key_arn="arn:aws:kms:us-east-1:<ACCOUNT_ID>:key/<key-id>"
+
+terraform workspace select staging
+terraform plan -var-file=terraform.tfvars
+terraform apply -var-file=terraform.tfvars
+```
+
+The master password is stored in Secrets Manager (`aws_secretsmanager_secret.db_password`) and injected into App Runner as a secret — it is never written to state in plaintext outputs.
+
+### Redis (ElastiCache)
+
+The managed Redis replication group is defined by `aws_elasticache_replication_group.redis` in `main.tf`:
+
+| Setting | Value | Notes |
+|---------|-------|-------|
+| Engine | `redis` (pinned version) | |
+| Node type | `var.redis_node_type` | Default `cache.t4g.micro` |
+| TLS in transit | `transit_encryption_enabled = var.redis_transit_encryption` | Default `true` — clients must connect with `rediss://` |
+| AUTH token | `auth_token = var.redis_auth_token` | Required; 16–128 characters, no `@`, `"` or `/` |
+| Encryption at rest | `at_rest_encryption_enabled = true` | |
+| Subnet group | `aws_elasticache_subnet_group.redis` | Uses `var.private_subnet_ids` |
+| Security group | `aws_security_group.redis` | Ingress on `6379` from the app SG only |
+| Snapshots | `snapshot_retention_limit = 5` | Daily snapshots retained for 5 days |
+
+Provisioning steps:
+
+```bash
+# Generate a strong AUTH token (16-128 chars, no @ " /)
+export TF_VAR_redis_auth_token="$(openssl rand -base64 32 | tr -d '/+@\"' | cut -c1-48)"
+
+terraform workspace select staging
+terraform plan -var-file=terraform.tfvars
+terraform apply -var-file=terraform.tfvars
+```
+
+The AUTH token is stored in Secrets Manager (`aws_secretsmanager_secret.redis_auth_token`) and referenced by the app as `REDIS_URL=rediss://:<token>@<endpoint>:6379`.
+
+### VPC rules
+
+Both services are reachable only from the application security group:
+
+- RDS: inbound TCP `5432` from `aws_security_group.app`; no `0.0.0.0/0` rule.
+- Redis: inbound TCP `6379` from `aws_security_group.app`; no `0.0.0.0/0` rule.
+- Both subnet groups are restricted to `var.private_subnet_ids` (private subnets, no route to an internet gateway).
+- Egress from the app SG to the data SGs is explicitly allowed; all other egress is denied by default.
+
+---
+
 ## Network Security
 
 ### Database access (app tier only)
@@ -305,3 +403,19 @@ All infrastructure changes follow a staging-first procedure:
 5. Switch to the prod workspace and repeat plan → review → apply.
 
 CI enforces `terraform fmt -check` and `terraform validate` on every pull request; do not merge a plan that has not been validated.
+
+### Approval-gated apply
+
+`terraform apply` is **never** run automatically on push. The GitHub Actions workflow (`../.github/workflows/terraform.yml`) splits plan and apply into separate jobs:
+
+1. **Plan job** — runs on every pull request and on pushes to `main`. It runs `terraform plan` against the `staging` workspace and uploads the plan file as a build artifact.
+2. **Apply job** — depends on the plan job and targets a GitHub **Environment** named `staging` (or `production` for the prod workspace). The environment is configured with **Required reviewers** in the repository settings, so the workflow pauses and waits for a human approval before `terraform apply` executes.
+
+To enable the gate:
+
+- Go to `https://github.com/joekeyz8/Lumigift-lumigift/settings/environments`
+- Create environments `staging` and `production`
+- For each, enable **Required reviewers** and add the on-call / infra maintainers
+- Optionally restrict `production` to the `main` branch only
+
+The apply job uses the exact plan artifact produced by the plan job (`terraform apply tfplan`), so what was reviewed is what gets applied. If the plan is stale (state changed since the plan was generated), the apply fails and a fresh plan must be approved.
