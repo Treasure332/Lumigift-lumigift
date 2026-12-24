@@ -62,6 +62,7 @@ export function proxy(req: NextRequest) {
 
   const res = NextResponse.next({ request: { headers: requestHeaders } });
   res.headers.set("Content-Security-Policy", csp);
+  res.headers.set("X-Frame-Options", "DENY");
   // Reporting API header — tells browsers where to POST CSP violation reports
   // using the modern report-to mechanism (Issue #301).
   res.headers.set(

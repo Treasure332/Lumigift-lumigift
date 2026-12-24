@@ -30,7 +30,7 @@ const DEFAULT_REFRESH_TTL_SECONDS = 30 * 24 * 60 * 60;
  */
 export async function rotateRefreshToken(
   oldJti: string,
-  remainingTtlSeconds: number,
+  remainingTtlSeconds: number
 ): Promise<void> {
   if (!oldJti) return;
   const ttl = Math.max(1, Math.floor(remainingTtlSeconds));
@@ -138,9 +138,11 @@ export const jwtRotationOptions = {
       const token = await decode({ ...params, secret: previousSecret });
       if (!token) return null;
 
-      // Enforce grace window: reject tokens older than GRACE_MS
-      const iat = typeof token.iat === "number" ? token.iat * 1000 : 0;
-      if (Date.now() - iat > GRACE_MS) return null;
+      // Enforce the grace window using the token's issue time. Fail closed if
+      // the token has no valid iat or claims to have been issued in the future.
+      if (typeof token.iat !== "number" || !Number.isInteger(token.iat)) return null;
+      const ageMs = Date.now() - token.iat * 1000;
+      if (ageMs < 0 || ageMs > GRACE_MS) return null;
 
       return token;
     } catch {

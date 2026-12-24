@@ -2,6 +2,62 @@
 
 **Applies to:** `STELLAR_SERVER_SECRET_KEY` — the server-side Stellar signing key used to authorize all escrow transactions.
 
+## NextAuth JWT Secret Rotation
+
+**Applies to:** `NEXTAUTH_SECRET` and `NEXTAUTH_SECRET_PREVIOUS` in each deployment environment.
+
+### Cadence
+
+Rotate every 90 days. The scheduled [`secret-rotation.yml`](../../.github/workflows/secret-rotation.yml)
+workflow runs at 03:00 UTC on January 1, April 1, July 1, and October 1 (quarterly,
+approximately 90 days). Monitor its run and confirm the updated values reach the
+deployment environment; a successful GitHub secret update alone is not proof that
+the running application has the new values.
+
+### Procedure
+
+1. Generate a new high-entropy secret without printing it to logs:
+   ```bash
+   openssl rand -base64 48
+   ```
+2. In the environment's managed secret store, set `NEXTAUTH_SECRET_PREVIOUS` to
+   the currently active `NEXTAUTH_SECRET`, then set `NEXTAUTH_SECRET` to the new
+   value. Do not copy secret values into this repository, command history, or
+   the rotation log.
+3. Deploy/restart all application instances with both values. Confirm new JWTs
+   are signed with `NEXTAUTH_SECRET`; `src/lib/jwt-rotation.ts` validates with
+   that secret first and falls back to `NEXTAUTH_SECRET_PREVIOUS`.
+4. During the 24-hour default grace period, previous-secret tokens are accepted
+   only if their `iat` is valid and no older than `NEXTAUTH_ROTATION_GRACE_HOURS`.
+   Older sessions require the user to sign in again. After the grace period,
+   remove `NEXTAUTH_SECRET_PREVIOUS` and verify a token signed only by the old
+   secret is rejected.
+5. Check login/session behavior and application error rates after deployment.
+   Record the date, environment, workflow run/deployment reference, and outcome
+   in `key-rotation-log.md`. Never include either secret.
+
+For suspected compromise, omit `NEXTAUTH_SECRET_PREVIOUS` and deploy the new
+secret to every instance, which invalidates sessions signed by the compromised
+key and requires users to sign in again.
+
+### Rotation drill
+
+**Status:** Regression drill added on 2026-12-17. Execution was not authorized
+in this workspace; no production secrets or sessions were changed.
+
+The `jwt-rotation.test.ts` regression drill covers current-key validation,
+previous-key fallback within the grace window, rejection of expired previous-key
+tokens, and rejection when the previous key is unset. It also checks that
+previous-key tokens with missing, non-integer, or future `iat` values fail closed.
+Run it to complete the local drill and record its result:
+
+```bash
+npx jest src/lib/__tests__/jwt-rotation.test.ts --runInBand -t "decode"
+```
+
+A production rotation drill remains an operational action and must be recorded
+separately in `key-rotation-log.md`.
+
 ## Overview
 
 The server signing key is a long-lived secret. If it is compromised, an attacker could sign unauthorized USDC transfers from the escrow account. This document describes how to rotate the key safely with zero downtime and a full audit trail.
@@ -172,12 +228,12 @@ Database credentials are rotated automatically every **90 days** by an AWS Secre
 
 ### Architecture
 
-| Component | Purpose |
-| --------- | ------- |
-| Secret `lumigift/production/rds-credentials` | Stores `{"username": "...", "password": "..."}` for the RDS instance |
-| Rotation Lambda `lumigift-rds-rotation` | Implements the four-step Secrets Manager rotation interface |
-| EventBridge schedule | Triggers rotation every 90 days (`rate(90 days)`) |
-| Application credential provider | Fetches credentials via the Secrets Manager SDK and caches them in memory |
+| Component                                    | Purpose                                                                   |
+| -------------------------------------------- | ------------------------------------------------------------------------- |
+| Secret `lumigift/production/rds-credentials` | Stores `{"username": "...", "password": "..."}` for the RDS instance      |
+| Rotation Lambda `lumigift-rds-rotation`      | Implements the four-step Secrets Manager rotation interface               |
+| EventBridge schedule                         | Triggers rotation every 90 days (`rate(90 days)`)                         |
+| Application credential provider              | Fetches credentials via the Secrets Manager SDK and caches them in memory |
 
 The application **must not** read database credentials from static environment variables in production. `DB_HOST`, `DB_PORT`, and `DB_NAME` remain plain config; `DB_USER` / `DB_PASSWORD` are resolved at runtime from Secrets Manager (see `src/lib/db-credentials.ts`).
 
@@ -266,4 +322,3 @@ Every rotation (scheduled or drill) must be recorded. Append an entry to `docs/o
 - `docs/ops/runbook.md` — General incident response
 - `docs/adr/0001-blockchain-stellar-soroban.md` — Stellar architecture decisions
 - `.env.example` — Environment variable reference
-
