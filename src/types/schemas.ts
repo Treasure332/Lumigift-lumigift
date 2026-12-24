@@ -78,6 +78,16 @@ export const claimGiftSchema = z.strictObject({
   recipientStellarKey: z.string().length(56, "Invalid Stellar public key"),
 });
 
+/**
+ * Claim-via-invitation payload (issue #723). The gift is addressed by the
+ * signed invitation token in the URL, so the body only carries the OTP that
+ * proves ownership of the recipient phone and the payout Stellar key.
+ */
+export const invitationClaimSchema = z.object({
+  otp: z.string().length(6, "OTP must be 6 digits"),
+  recipientStellarKey: z.string().length(56, "Invalid Stellar public key"),
+});
+
 export const claimGiftRequestSchema = claimGiftSchema.omit({ giftId: true });
 
 const GIFT_STATUSES = [
@@ -109,6 +119,7 @@ export type CreateGiftInput = z.infer<typeof createGiftSchema>;
 export type CreateGiftFormInput = z.input<typeof createGiftSchema>;
 export type VerifyOtpInput = z.infer<typeof verifyOtpSchema>;
 export type ClaimGiftInput = z.infer<typeof claimGiftSchema>;
+export type InvitationClaimInput = z.infer<typeof invitationClaimSchema>;
 
 // ─── Occasions (issue #341) ─────────────────────────────────────────────────────
 

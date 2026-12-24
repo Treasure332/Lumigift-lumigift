@@ -72,7 +72,9 @@ jest.mock("@tanstack/react-query", () => ({
     mutate: jest.fn(),
     isPending: false,
   }),
-  useQueryClient: () => ({ invalidateQueries: jest.fn() }),
+  useQueryClient: () => ({
+    invalidateQueries: jest.fn(),
+  }),
 }));
 
 jest.mock("@/hooks/useGiftDraft", () => ({

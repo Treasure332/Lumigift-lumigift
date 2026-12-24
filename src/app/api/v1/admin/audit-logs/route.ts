@@ -37,7 +37,9 @@ export const GET = withErrorHandler(async (req: NextRequest) => {
   if (auth instanceof NextResponse) return auth;
 
   const parsed = parseAuditLogQuery(req.nextUrl.searchParams);
-  if ("error" in parsed) return invalidQuery(parsed.error);
+  if ("error" in parsed) {
+    return invalidQuery(parsed.error);
+  }
 
   const result = await queryAuditLogs(parsed.query);
 

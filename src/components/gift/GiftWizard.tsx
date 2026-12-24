@@ -11,6 +11,7 @@ import { OfflineBanner } from "@/components/ui/OfflineBanner";
 import { ConfirmationSafetyNotice } from "@/components/ui/ConfirmationSafetyNotice";
 import { useNetworkStatus } from "@/hooks/useNetworkStatus";
 import { useGiftDraft } from "@/hooks/useGiftDraft";
+import { useCsrf } from "@/hooks/useCsrf";
 import { TemplateSelector } from "./TemplateSelector";
 import { WizardProgress } from "./WizardProgress";
 import { GiftPreviewCard } from "./GiftPreviewCard";
@@ -81,7 +82,30 @@ function formatLocalDateTime(utcIso: string): string {
 }
 
 export function GiftWizard() {
-  const { draft, saveDraft, clearDraft } = useGiftDraft();
+  const { draft, readDraft, saveDraft, clearDraft } = useGiftDraft();
+  const { csrfFetch } = useCsrf();
+
+  const [navigating, setNavigating] = useState(false);
+  const [loading, setLoading] = useState(false);
+
+  // Initialise step from draft (if available) so the wizard resumes after refresh
+  const [step, setStep] = useState<number>(() => {
+    const initialDraft = readDraft();
+    // Never restore directly to the review step — require the user to
+    // complete the flow again so no stale data is submitted.
+    if (initialDraft && initialDraft.step > STEP_OCCASION && initialDraft.step < STEP_REVIEW) {
+      return initialDraft.step;
+    }
+    return STEP_OCCASION;
+  });
+
+  const [template, setTemplate] = useState<GiftTemplate>(BLANK_TEMPLATE);
+  const [error, setError] = useState<string | null>(null);
+  const [mutationOutcome, setMutationOutcome] = useState<MutationOutcome>("idle");
+
+  const { isOnline } = useNetworkStatus();
+
+  const queryClient = useQueryClient();
   const {
     register,
     handleSubmit,
@@ -162,19 +186,26 @@ export function GiftWizard() {
     typeof crypto !== "undefined" ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`
   );
 
-  /** Saves current non-sensitive form values to localStorage with the given step index. */
-  function persistDraft(targetStep: number) {
-    const values = getValues();
-    saveDraft({
-      step: targetStep,
-      recipientName: values.recipientName,
-      recipientEmail: values.recipientEmail,
-      amountNgn: values.amountNgn,
-      message: values.message,
-      unlockAt: values.unlockAt,
-      paymentProvider: values.paymentProvider,
-    });
-  }
+  /**
+   * Persists the safe (non-phone) draft fields together with the given step so
+   * a refresh mid-wizard resumes where the user left off.
+   */
+  const persistDraft = useCallback(
+    (stepToPersist: number) => {
+      const values = getValues();
+      saveDraft({
+        step: stepToPersist,
+        recipientName: values.recipientName,
+        recipientEmail: values.recipientEmail,
+        amountNgn: typeof values.amountNgn === "number" ? values.amountNgn : undefined,
+        message: values.message,
+        unlockAt: values.unlockAt,
+        templateId: template.id,
+        paymentProvider: values.paymentProvider,
+      });
+    },
+    [getValues, saveDraft, template.id]
+  );
 
   /** Accept the restored draft — keep the data and dismiss the banner. */
   function acceptDraft() {
@@ -283,7 +314,7 @@ export function GiftWizard() {
       };
 
       try {
-        const res = await fetch("/api/gifts", {
+        const res = await csrfFetch("/api/v1/gifts", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",

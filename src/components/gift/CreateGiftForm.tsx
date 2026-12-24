@@ -13,6 +13,7 @@ import { GiftPreviewCard } from "./GiftPreviewCard";
 import { useState } from "react";
 import { useCsrf } from "@/hooks/useCsrf";
 import { formatNGN, ngnFromUsd, usdFromNgn } from "@/lib/currency";
+import { isAmbiguousDstTransition } from "@/lib/dateFormat";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { GiftFlowErrorBoundary } from "./GiftFlowErrorBoundary";
 import styles from "./CreateGiftForm.module.css";
@@ -298,7 +299,6 @@ function CreateGiftFormContent() {
 
   const messageLength = (watch("message") ?? "").length;
   const messageRemaining = GIFT_MESSAGE_MAX_LENGTH - messageLength;
-
   if (step === "preview") {
     return (
       <GiftPreview
@@ -430,7 +430,8 @@ function CreateGiftFormContent() {
             <h3>Unregistered Recipient</h3>
             <p>
               The recipient&apos;s phone number is not registered with Lumigift. They will receive
-              an SMS invitation to claim the gift, but must register first.
+              an SMS invitation link and can claim the gift by verifying their phone — no account
+              needed beforehand.
             </p>
             <p>Are you sure you want to proceed?</p>
             <div className={styles.modalActions}>

@@ -47,10 +47,11 @@ coverage/
 **/__snapshots__/*.snap.tmp
 contracts/escrow/test_snapshots/
 
-# Playwright test-result artifacts — screenshots, videos, traces.
-# These are uploaded as CI artifacts instead of being committed to the repo.
+# Playwright artifacts (snapshots / trace / error contexts)
 test-results/
 playwright-report/
+blob-report/
+.playwright/
 
 # Playwright visual regression snapshots.
 # These SHOULD be committed (they serve as the visual baseline).
@@ -79,6 +80,12 @@ contracts/escrow/test_snapshots/
 # Cargo.lock MUST be committed for reproducible contract builds (#542).
 # Explicitly negate any ignore rule so the lockfile is always tracked.
 !contracts/Cargo.lock
+
+# Runtime-generated deployment artifacts (written by scripts/deploy-contract.ts)
+.contract-ids.json
+
+# Husky internals
+.husky/_/
 
 # ── Misc ──────────────────────────────────────────────────────────────────────
 *.tsbuildinfo
