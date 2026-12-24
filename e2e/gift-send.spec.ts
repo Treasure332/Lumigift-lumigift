@@ -59,7 +59,7 @@ async function setupMocks(page: Page) {
   );
 
   // Mock gift creation
-  await page.route("**/api/gifts", (route) =>
+  await page.route("**/api/v1/gifts", (route) =>
     route.fulfill({
       status: 200,
       contentType: "application/json",

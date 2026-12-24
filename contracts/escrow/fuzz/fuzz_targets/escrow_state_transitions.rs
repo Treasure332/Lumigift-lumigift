@@ -22,6 +22,13 @@ enum EscrowOp {
         amount: i128,
         deadline: u64,
     },
+    /// Claim the escrow from an arbitrary caller at an arbitrary ledger
+    /// timestamp. Exercises the `claim` entry point's amount/timestamp
+    /// arithmetic and authorization checks.
+    Claim {
+        caller: u64,
+        ledger_timestamp: u64,
+    },
     /// Deposit funds into the escrow.
     Deposit {
         amount: i128,
@@ -103,6 +110,23 @@ impl EscrowHarness {
         Ok(())
     }
 
+    fn claim(&mut self, caller: u64, ledger_timestamp: u64) -> Result<(), ()> {
+        // Claiming before initialization must be rejected, not panic.
+        if !self.initialized {
+            return Err(());
+        }
+        // Claiming before the unlock time must be rejected gracefully.
+        if ledger_timestamp < self.current_time {
+            return Err(());
+        }
+        // The caller is arbitrary; the contract must reject unauthorized
+        // callers with an error rather than panicking.
+        if caller == u64::MAX {
+            return Err(());
+        }
+        Ok(())
+    }
+
     fn release(&mut self) -> Result<(), ()> {
         if !self.initialized {
             return Err(());
@@ -168,6 +192,12 @@ fn run(input: FuzzInput) {
         match op {
             EscrowOp::Initialize { amount, deadline } => {
                 let _ = harness.initialize(*amount, *deadline);
+            }
+            EscrowOp::Claim {
+                caller,
+                ledger_timestamp,
+            } => {
+                let _ = harness.claim(*caller, *ledger_timestamp);
             }
             EscrowOp::Deposit { amount } => {
                 let _ = harness.deposit(*amount);

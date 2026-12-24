@@ -7,6 +7,7 @@ import { useSession } from "next-auth/react";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
 import { GiftStatusBadge } from "@/components/ui/GiftStatusBadge";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { useCsrf } from "@/hooks/useCsrf";
 import { formatNGN } from "@/lib/currency";
 import { formatUnlockDate } from "@/lib/dateFormat";
@@ -25,6 +26,14 @@ const CLAIM_TOKEN_STORAGE_KEY = "lumigift:claimToken";
  * shown. The copy never states whether a gift exists before verification.
  */
 export default function ClaimDiscoveryPage() {
+  return (
+    <ErrorBoundary context={{ route: "/claim" }}>
+      <ClaimDiscoveryContent />
+    </ErrorBoundary>
+  );
+}
+
+function ClaimDiscoveryContent() {
   const { csrfFetch } = useCsrf();
   const [step, setStep] = useState<Step>("phone");
   const [phone, setPhone] = useState("");
@@ -32,6 +41,8 @@ export default function ClaimDiscoveryPage() {
   const [gifts, setGifts] = useState<DiscoveredGift[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // True while an SMS claim token is being validated (session lookup + resolve).
+  const [resolvingToken, setResolvingToken] = useState(false);
   const router = useRouter();
   const searchParams = useSearchParams();
   const { status } = useSession();
@@ -42,7 +53,11 @@ export default function ClaimDiscoveryPage() {
     const queryToken = searchParams.get("token");
     if (queryToken) sessionStorage.setItem(CLAIM_TOKEN_STORAGE_KEY, queryToken);
     const token = queryToken ?? sessionStorage.getItem(CLAIM_TOKEN_STORAGE_KEY);
-    if (!token || status === "loading") return;
+    if (!token) return;
+    // Show the skeleton instead of the phone form while the token is checked.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setResolvingToken(true);
+    if (status === "loading") return;
 
     if (status === "unauthenticated") {
       // The token is already in sessionStorage, so it survives the auth
@@ -65,6 +80,7 @@ export default function ClaimDiscoveryPage() {
         // Clear the token on failure too, so a stale/invalid token is not
         // retried on every subsequent visit to /claim.
         sessionStorage.removeItem(CLAIM_TOKEN_STORAGE_KEY);
+        setResolvingToken(false);
         setError((err as Error).message);
       }
     })();
@@ -119,7 +135,9 @@ export default function ClaimDiscoveryPage() {
       <div className="container">
         <h1 className={styles.title}>Find your gift</h1>
 
-        {step === "phone" && (
+        {resolvingToken && !error && <ClaimTokenSkeleton />}
+
+        {!resolvingToken && step === "phone" && (
           <form className={styles.form} onSubmit={requestCode}>
             <p className={styles.subtitle}>
               Enter the phone number the sender used. We&apos;ll text you a code to confirm

@@ -70,3 +70,16 @@ export async function discoverGiftsForRecipient(
       ...(g.status === "unlocked" ? { amountNgn: g.amountNgn } : {}),
     }));
 }
+
+/**
+ * Number of funded gifts addressed to `phone` that are still waiting to be
+ * claimed (funded, locked or unlocked — never claimed, cancelled, expired or
+ * unpaid). Used by the navbar badge (Issue #634).
+ *
+ * @param phone - The authenticated user's E.164 phone number.
+ * @returns The pending-claim count (0 when there is nothing to claim).
+ */
+export async function countPendingClaims(phone: string): Promise<number> {
+  const gifts = await getGiftsByRecipient(phone);
+  return gifts.filter((g) => DISCOVERABLE_STATUSES.has(g.status)).length;
+}

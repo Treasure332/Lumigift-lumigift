@@ -1,113 +1,86 @@
 /**
  * GET /api/v1/gifts/templates
  *
- * Returns static gift card templates (designs, messages, occasions).
- * Public endpoint — cacheable in shared caches and Redis for 1 hour.
- *
- * Issue #330 — API response caching with Cache-Control headers.
- * Issue #329 — Gift card physical print and digital download option.
+ * Returns active, curated gift message templates. Pass `occasionType` to
+ * filter the marketplace (for example, `?occasionType=birthday`).
  */
-import { withErrorHandler } from "@/server/middleware";
+import { NextRequest } from "next/server";
 import { cachedJsonResponse } from "@/lib/cache";
+import { GIFT_OCCASION_TYPES, type GiftOccasionType, type GiftTemplate } from "@/lib/giftTemplates";
+import { withErrorHandler, AppError, ERROR_CODES } from "@/server/middleware";
+import { listGiftTemplates } from "@/server/services/gift-template.service";
 import type { ApiResponse } from "@/types";
 
-/** Template design themes available to gift senders. */
 export type GiftTemplateTheme =
   "birthday" | "anniversary" | "holiday" | "graduation" | "valentine" | "newyear" | "generic";
 
-export interface GiftTemplate {
-  id: string;
+export interface PublicGiftTemplate extends GiftTemplate {
   theme: GiftTemplateTheme;
   label: string;
   description: string;
-  /** Primary accent colour (hex). */
   accentColor: string;
-  /** Whether the template is available for physical print. */
   printable: boolean;
-  /** Whether the template is available for digital download. */
   downloadable: boolean;
 }
 
-/** Static list of gift card templates. Served as public, cacheable content. */
-const TEMPLATES: GiftTemplate[] = [
-  {
-    id: "birthday",
-    theme: "birthday",
-    label: "Birthday Surprise",
-    description: "A celebratory gift card design with balloons and confetti.",
-    accentColor: "#FF6B6B",
-    printable: true,
-    downloadable: true,
-  },
-  {
-    id: "anniversary",
-    theme: "anniversary",
-    label: "Anniversary Bouquet",
-    description: "Romantic design with flowers and warm tones.",
-    accentColor: "#E91E63",
-    printable: true,
-    downloadable: true,
-  },
-  {
-    id: "holiday",
-    theme: "holiday",
-    label: "Festive Season",
-    description: "Holiday-themed gift card with snowflakes and warm lights.",
-    accentColor: "#2ECC71",
-    printable: true,
-    downloadable: true,
-  },
-  {
-    id: "graduation",
-    theme: "graduation",
-    label: "Graduation Cap",
-    description: "Congratulatory design featuring a graduation cap.",
-    accentColor: "#3498DB",
-    printable: true,
-    downloadable: true,
-  },
-  {
-    id: "valentine",
-    theme: "valentine",
-    label: "Valentine's Day",
-    description: "Hearts and warm pinks for the season of love.",
-    accentColor: "#FF4757",
-    printable: true,
-    downloadable: true,
-  },
-  {
-    id: "newyear",
-    theme: "newyear",
-    label: "New Year Sparkle",
-    description: "Fireworks and gold accents to ring in the new year.",
-    accentColor: "#F1C40F",
-    printable: true,
-    downloadable: true,
-  },
-  {
-    id: "generic",
-    theme: "generic",
-    label: "Classic Gift",
-    description: "A timeless, minimalist gift card design for any occasion.",
-    accentColor: "#6C5CE7",
-    printable: true,
-    downloadable: true,
-  },
-];
+const THEME_BY_OCCASION: Record<GiftOccasionType, GiftTemplateTheme> = {
+  anniversary: "anniversary",
+  birthday: "birthday",
+  christmas: "holiday",
+  eid: "holiday",
+  graduation: "graduation",
+  housewarming: "generic",
+  new_baby: "generic",
+  thank_you: "generic",
+  valentines: "valentine",
+  wedding: "anniversary",
+};
 
-/** Redis cache TTL — templates change rarely, cache for 1 hour. */
-const TEMPLATE_CACHE_TTL_SEC = 3600;
-/** Cache-Control directive for shared caches. */
-const TEMPLATE_CACHE_CONTROL = "public, max-age=3600";
+const ACCENT_BY_OCCASION: Record<GiftOccasionType, string> = {
+  anniversary: "#E91E63",
+  birthday: "#FF6B6B",
+  christmas: "#2ECC71",
+  eid: "#2ECC71",
+  graduation: "#3498DB",
+  housewarming: "#6C5CE7",
+  new_baby: "#6C5CE7",
+  thank_you: "#F1C40F",
+  valentines: "#FF4757",
+  wedding: "#E91E63",
+};
 
-export const GET = withErrorHandler(async () => {
-  return cachedJsonResponse<GiftTemplate[]>(
-    "gift:templates:all",
+const TEMPLATE_CACHE_TTL_SEC = 60;
+const TEMPLATE_CACHE_CONTROL = "public, max-age=60, stale-while-revalidate=300";
+
+export const GET = withErrorHandler(async (req: NextRequest) => {
+  const requestedType = new URL(req.url).searchParams.get("occasionType");
+  const occasionType =
+    requestedType === null ? undefined : GIFT_OCCASION_TYPES.find((type) => type === requestedType);
+  if (requestedType !== null && !occasionType) {
+    throw new AppError(
+      ERROR_CODES.VALIDATION_ERROR,
+      `occasionType must be one of: ${GIFT_OCCASION_TYPES.join(", ")}`,
+      400
+    );
+  }
+
+  return cachedJsonResponse<PublicGiftTemplate[]>(
+    `gift:templates:${occasionType ?? "all"}`,
     TEMPLATE_CACHE_TTL_SEC,
     TEMPLATE_CACHE_CONTROL,
-    async () => TEMPLATES
+    async () => {
+      const templates = await listGiftTemplates(occasionType);
+      return templates.map((template) => ({
+        ...template,
+        theme: THEME_BY_OCCASION[template.occasionType],
+        label: template.occasion,
+        description: `A curated message for ${template.occasion.toLowerCase()} gifts.`,
+        accentColor: ACCENT_BY_OCCASION[template.occasionType],
+        printable: true,
+        downloadable: true,
+      }));
+    }
   );
 });
 
-/** Response shape for the templates endpoint. */
-export type TemplatesResponse = ApiResponse<GiftTemplate[]>;
+export type TemplatesResponse = ApiResponse<PublicGiftTemplate[]>;

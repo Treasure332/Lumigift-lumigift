@@ -26,6 +26,18 @@ jest.mock("@/lib/redis", () => ({
   }),
 }));
 
+jest.mock("@/server/services/gift-template.service", () => ({
+  listGiftTemplates: jest.fn().mockResolvedValue([
+    {
+      id: "birthday-01",
+      occasionType: "birthday",
+      occasion: "Birthday",
+      emoji: "🎂",
+      suggestedMessage: "Happy Birthday!",
+    },
+  ]),
+}));
+
 // ─── Mock auth ────────────────────────────────────────────────────────────────
 
 jest.mock("next-auth", () => ({
@@ -106,7 +118,9 @@ describe("Issue #330 — API response caching", () => {
       const res = await GET(req);
 
       expect(res.status).toBe(200);
-      expect(res.headers.get("Cache-Control")).toBe("public, max-age=3600");
+      expect(res.headers.get("Cache-Control")).toBe(
+        "public, max-age=60, stale-while-revalidate=300"
+      );
     });
 
     it("returns a non-empty array of templates", async () => {
@@ -120,6 +134,39 @@ describe("Issue #330 — API response caching", () => {
       expect(body.success).toBe(true);
       expect(Array.isArray(body.data)).toBe(true);
       expect(body.data!.length).toBeGreaterThan(0);
+    });
+
+    it("filters templates by occasion type", async () => {
+      const { listGiftTemplates } = require("@/server/services/gift-template.service");
+      const { GET } = require("@/app/api/v1/gifts/templates/route");
+
+      const req = new NextRequest(
+        "http://localhost:3000/api/v1/gifts/templates?occasionType=birthday"
+      );
+      const res = await GET(req);
+
+      expect(res.status).toBe(200);
+      expect(listGiftTemplates).toHaveBeenCalledWith("birthday");
+    });
+
+    it("serves a JSON array from the server-side cache", async () => {
+      const { GET } = require("@/app/api/v1/gifts/templates/route");
+      const req = new NextRequest("http://localhost:3000/api/v1/gifts/templates");
+      await GET(req);
+      const cachedResponse = await GET(req);
+      const body: ApiResponse<any> = await cachedResponse.json();
+
+      expect(cachedResponse.headers.get("X-Cache")).toBe("HIT");
+      expect(Array.isArray(body.data)).toBe(true);
+    });
+
+    it("rejects unknown occasion types", async () => {
+      const { GET } = require("@/app/api/v1/gifts/templates/route");
+      const req = new NextRequest(
+        "http://localhost:3000/api/v1/gifts/templates?occasionType=unknown"
+      );
+
+      expect((await GET(req)).status).toBe(400);
     });
   });
 

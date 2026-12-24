@@ -10,9 +10,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { withAuth, withErrorHandler, AppError, ERROR_CODES } from "@/server/middleware";
+import { withAuth, withErrorHandler, validateBody } from "@/server/middleware";
 import { reportMessage } from "@/server/services/moderation.service";
-import { getGiftById } from "@/server/services/gift.service";
+import { reportGiftSchema } from "@/types/schemas";
 import type { ApiResponse, MessageReport } from "@/types";
 
 export const POST = withErrorHandler(
@@ -27,12 +27,10 @@ export const POST = withErrorHandler(
       throw new AppError(ERROR_CODES.GIFT_NOT_FOUND, "Gift not found", 404);
     }
 
-    const body = await req.json().catch(() => null);
-    if (!body || typeof body.reason !== "string" || !body.reason.trim()) {
-      throw new AppError(ERROR_CODES.VALIDATION_ERROR, "reason is required", 400);
-    }
+    const parsed = await validateBody(req, reportGiftSchema);
+    if (!parsed.success) return parsed.response;
 
-    const report = await reportMessage(giftId, reporterId, body.reason.trim());
+    const report = reportMessage(giftId, reporterId, parsed.data.reason);
 
     return NextResponse.json<ApiResponse<MessageReport>>(
       { success: true, data: report },

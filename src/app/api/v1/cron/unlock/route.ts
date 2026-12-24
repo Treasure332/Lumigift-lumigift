@@ -41,16 +41,39 @@ export const GET = withErrorHandler(async (req: NextRequest) => {
   const elapsed = startTimer();
 
   try {
-    const processed = await processUnlocks();
+    const result = await processUnlocks();
     const durationMs = elapsed();
 
-    recordCronSuccess("cron/v1/unlock", durationMs, { processed });
-    log.info({ processed, durationMs }, "[cron/v1/unlock] run complete");
+    // #657: surface dead-letter/retry outcomes from the scheduler
+    const processed = result.processed;
+    const retried = result.retried ?? 0;
+    const failed = result.failed ?? 0;
+
+    if (failed > 0) {
+      // Gifts transitioned to `scheduler_failed` — record a dead-letter metric/alert
+      await recordDeadLetter(
+        "cron/v1/unlock",
+        durationMs,
+        new Error(`${failed} gift(s) moved to scheduler_failed after repeated failures`)
+      );
+      log.error(
+        { processed, retried, failed, durationMs },
+        "[cron/v1/unlock] gifts moved to scheduler_failed"
+      );
+    }
+
+    recordCronSuccess("cron/v1/unlock", durationMs, { processed, retried, failed });
+    log.info(
+      { processed, retried, failed, durationMs },
+      "[cron/v1/unlock] run complete"
+    );
     await pingHealthcheck(); // success ping
 
-    return NextResponse.json<ApiResponse<{ processed: number; durationMs: number }>>({
+    return NextResponse.json<
+      ApiResponse<{ processed: number; retried: number; failed: number; durationMs: number }>
+    >({
       success: true,
-      data: { processed, durationMs },
+      data: { processed, retried, failed, durationMs },
     });
   } catch (err) {
     const durationMs = elapsed();

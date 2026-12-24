@@ -42,6 +42,17 @@ function makeNotifications(): MockNotification[] {
   ];
 }
 
+function makePaginatedNotifications(count: number): MockNotification[] {
+  return Array.from({ length: count }, (_, index) => ({
+    id: `notif-${String(index + 1).padStart(3, "0")}`,
+    user_id: "test-user-id",
+    type: index === 0 ? "gift_funded" : "gift_claimed",
+    message: `Notification ${index + 1}`,
+    read_at: null,
+    created_at: new Date(Date.now() - index * 1000).toISOString(),
+  }));
+}
+
 async function mockAuthSession(page: Page) {
   await page.route("**/api/auth/session", (route) =>
     route.fulfill({
@@ -75,12 +86,20 @@ async function mockNotificationsApi(page: Page, notifications: MockNotification[
       });
     }
 
+    const url = new URL(request.url());
+    const limit = parseInt(url.searchParams.get("limit") ?? "20", 10);
+    const offset = parseInt(url.searchParams.get("offset") ?? "0", 10);
+
     return route.fulfill({
       status: 200,
       contentType: "application/json",
       body: JSON.stringify({
         success: true,
-        data: { notifications, unreadCount: unread(), total: notifications.length },
+        data: {
+          notifications: notifications.slice(offset, offset + limit),
+          unreadCount: unread(),
+          total: notifications.length,
+        },
       }),
     });
   });
@@ -115,6 +134,17 @@ test.describe("Notifications page", () => {
     await expect(page.getByLabel("1 unread")).toBeVisible();
   });
 
+  test("marks all notifications as read", async ({ page }) => {
+    await mockNotificationsApi(page, makeNotifications());
+    await page.goto(NOTIFICATIONS_URL);
+
+    await page.getByRole("button", { name: "Mark all as read" }).click();
+
+    await expect(page.getByLabel("0 unread")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Mark all as read" })).toHaveCount(0);
+    await expect(page.getByText("Read")).toHaveCount(2);
+  });
+
   test("bell badge count decrements after marking as read", async ({ page }) => {
     await mockNotificationsApi(page, makeNotifications());
     await page.goto(NOTIFICATIONS_URL);
@@ -137,5 +167,44 @@ test.describe("Notifications page", () => {
       page.getByRole("status").filter({ hasText: "You have no notifications yet." })
     ).toBeVisible();
     await expect(page.getByRole("button", { name: "Mark all as read" })).toHaveCount(0);
+  });
+
+  test("loads the next page of notifications", async ({ page }) => {
+    await mockNotificationsApi(page, makePaginatedNotifications(21));
+    await page.goto(NOTIFICATIONS_URL);
+
+    await expect(page.getByRole("list", { name: "21 notifications" })).toBeVisible();
+    await expect(page.getByRole("listitem")).toHaveCount(20);
+    await expect(page.getByText("Gift funded")).toBeVisible();
+    await expect(page.getByText("💰")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Load more" })).toBeVisible();
+
+    await page.getByRole("button", { name: "Load more" }).click();
+
+    await expect(page.getByRole("listitem")).toHaveCount(21);
+    await expect(page.getByText("Notification 21")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Load more" })).toHaveCount(0);
+  });
+
+  test("polls for notifications every 60 seconds", async ({ page }) => {
+    await page.clock.install();
+    const notifications = makeNotifications();
+    await mockNotificationsApi(page, notifications);
+    await page.goto(NOTIFICATIONS_URL);
+
+    await expect(page.getByRole("listitem")).toHaveCount(2);
+    notifications.push({
+      id: "notif-003",
+      user_id: "test-user-id",
+      type: "occasion_reminder",
+      message: "A birthday is coming up.",
+      read_at: null,
+      created_at: new Date().toISOString(),
+    });
+
+    await page.clock.fastForward(60_000);
+
+    await expect(page.getByText("A birthday is coming up.")).toBeVisible();
+    await expect(page.getByLabel("3 unread")).toBeVisible();
   });
 });

@@ -1,16 +1,19 @@
 /**
  * GET  /api/v1/notifications — returns paginated notifications for the authenticated user
- * PATCH /api/v1/notifications — marks notification(s) as read
+ * PATCH /api/v1/notifications — marks notification(s) as read, or updates
+ *                               per-category notification preferences
  *
  * Issue #153 — User notification center
+ * Issue #699 — Notification preferences save path
  */
 
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
-import { z } from "zod";
 import pool, { readPool } from "@/lib/db";
 import { authOptions } from "@/lib/auth";
-import { withErrorHandler } from "@/server/middleware";
+import { updatePreferences } from "@/server/services/notification-preferences.service";
+import { withErrorHandler, validateBody, validateQuery } from "@/server/middleware";
+import { notificationsQuerySchema, updateNotificationsSchema } from "@/types/schemas";
 import type { ApiResponse } from "@/types";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -31,18 +34,6 @@ interface NotificationsResponse {
   total: number;
 }
 
-// ─── Validation schemas ───────────────────────────────────────────────────────
-
-const patchSchema = z.union([
-  z.object({ ids: z.array(z.string().uuid()).min(1) }),
-  z.object({ all: z.literal(true) }),
-]);
-
-// ─── Constants ────────────────────────────────────────────────────────────────
-
-const DEFAULT_LIMIT = 20;
-const MAX_LIMIT = 100;
-
 // ─── GET ──────────────────────────────────────────────────────────────────────
 
 export const GET = withErrorHandler(async (req: NextRequest) => {
@@ -55,13 +46,9 @@ export const GET = withErrorHandler(async (req: NextRequest) => {
   }
 
   const userId = (session.user as { id: string }).id;
-  const { searchParams } = req.nextUrl;
-
-  const limit = Math.min(
-    MAX_LIMIT,
-    Math.max(1, parseInt(searchParams.get("limit") ?? String(DEFAULT_LIMIT), 10) || DEFAULT_LIMIT)
-  );
-  const offset = Math.max(0, parseInt(searchParams.get("offset") ?? "0", 10) || 0);
+  const query = validateQuery(req.nextUrl.searchParams, notificationsQuerySchema);
+  if (!query.success) return query.response;
+  const { limit, offset } = query.data;
 
   const [notificationsResult, unreadResult, totalResult] = await Promise.all([
     readPool.query<Notification>(
@@ -108,22 +95,16 @@ export const PATCH = withErrorHandler(async (req: NextRequest) => {
 
   const userId = (session.user as { id: string }).id;
 
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json<ApiResponse<never>>(
-      { success: false, error: "Invalid JSON body" },
-      { status: 400 }
-    );
-  }
+  const parsed = await validateBody(req, updateNotificationsSchema);
+  if (!parsed.success) return parsed.response;
 
-  const parsed = patchSchema.safeParse(body);
-  if (!parsed.success) {
-    return NextResponse.json<ApiResponse<never>>(
-      { success: false, error: parsed.error.issues[0].message },
-      { status: 400 }
-    );
+  if ("preferences" in parsed.data) {
+    // Security-category entries are ignored by the service (cannot be disabled)
+    const prefs = await updatePreferences(userId, parsed.data.preferences, userId);
+    return NextResponse.json<ApiResponse<{ preferences: typeof prefs.preferences }>>({
+      success: true,
+      data: { preferences: prefs.preferences },
+    });
   }
 
   const now = new Date().toISOString();

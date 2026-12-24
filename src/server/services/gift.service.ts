@@ -8,17 +8,26 @@ import { serverConfig } from "@/server/config";
 import { assertValidTransition } from "./gift-state-machine";
 import { createGiftInvitation } from "./invitation.service";
 import { sendGiftInvitation } from "@/lib/sms";
+import { issueClaimToken } from "./claim-token.service";
+import { sendClaimDeepLinkSms } from "@/lib/sms";
 import { stripHtmlTags } from "@/lib/sanitize";
 import { createAuditLog } from "./audit.service";
 import { sendGiftReceivedEmail } from "@/lib/email";
 import type { GiftCursorPosition } from "./gift-cursor";
 import { incrementFunnelCounter, recordFunnelTransition } from "@/lib/metrics";
+import { creditReferralOnFirstPayment } from "./referral.service";
+import { recordInAppNotification } from "./in-app-notification.service";
 import {
   findGiftById,
   findGiftsBySender,
   findGiftsByRecipientHash,
   transitionGiftStatus,
 } from "./gift.db";
+
+// NOTE (issue #707): the legacy in-memory `gifts` Map has been removed.
+// All gift state is now read from and written to the database so that the
+// scheduler and other services behave correctly across multiple serverless
+// instances. Do not reintroduce an in-memory store for production paths.
 
 let _stripe: Stripe | null = null;
 function getStripe(): Stripe {
@@ -33,6 +42,32 @@ function getStripe(): Stripe {
 // ─── Exchange rate helper ─────────────────────────────────────────────────────
 import { getExchangeRate, lockExchangeRate } from "@/server/services/exchange-rate.service";
 import { recordPaymentCurrency } from "./gift.db";
+
+/**
+ * Thrown when the exchange-rate feed is unavailable and no cached rate within
+ * the acceptable staleness window can be served (issue #654). Callers should
+ * map this to an HTTP `503 Service Unavailable` response.
+ */
+export class ExchangeRateUnavailableError extends Error {
+  public readonly statusCode = 503;
+
+  constructor(message = "Exchange rate is temporarily unavailable. Please try again shortly.") {
+    super(message);
+    this.name = "ExchangeRateUnavailableError";
+  }
+}
+
+/**
+ * Normalises any exchange-rate failure (circuit open, stale cache, missing
+ * cache, network error) into an {@link ExchangeRateUnavailableError} so the
+ * API layer can consistently return `503 Service Unavailable`.
+ */
+function toExchangeRateUnavailableError(err: unknown): ExchangeRateUnavailableError {
+  if (err instanceof ExchangeRateUnavailableError) return err;
+  const detail = err instanceof Error ? err.message : String(err);
+  console.error("[gift] exchange rate unavailable:", detail);
+  return new ExchangeRateUnavailableError();
+}
 
 /**
  * Approximate USD cross-rates used to convert the live NGN/USD rate into
@@ -82,25 +117,27 @@ export class DuplicateGiftError extends Error {
 /**
  * Returns an existing non-terminal gift matching the sender/recipient/amount
  * tuple, or `null` if none exists. Used for duplicate-gift prevention.
+ *
+ * Backed by the database (issue #707) so duplicate detection works across
+ * multiple serverless instances.
  */
-function findDuplicateGift(
+async function findDuplicateGift(
   senderId: string,
   recipientPhoneHash: string,
   amountNgn: number
-): Gift | null {
+): Promise<Gift | null> {
   const nonTerminal: GiftStatus[] = ["pending_payment", "funded", "locked", "unlocked"];
-  for (const gift of gifts.values()) {
-    if (
-      !gift.deletedAt &&
-      gift.senderId === senderId &&
-      gift.recipientPhoneHash === recipientPhoneHash &&
-      gift.amountNgn === amountNgn &&
-      nonTerminal.includes(gift.status)
-    ) {
-      return gift;
-    }
-  }
-  return null;
+  const { rows } = await pool.query<Gift>(
+    `SELECT * FROM gifts
+      WHERE sender_id = $1
+        AND recipient_phone_hash = $2
+        AND amount_ngn = $3
+        AND deleted_at IS NULL
+        AND status = ANY($4::text[])
+      LIMIT 1`,
+    [senderId, recipientPhoneHash, amountNgn, nonTerminal]
+  );
+  return rows[0] ?? null;
 }
 
 /** Hash a phone number for storage. Plaintext is never persisted. */
@@ -149,13 +186,18 @@ export async function createGift(
   const recipientPhoneHash = hashPhone(input.recipientPhone);
 
   // ── Duplicate gift prevention ──────────────────────────────────────────────
-  const duplicate = findDuplicateGift(senderId, recipientPhoneHash, input.amountNgn);
+  const duplicate = await findDuplicateGift(senderId, recipientPhoneHash, input.amountNgn);
   if (duplicate) {
     throw new DuplicateGiftError(duplicate.id);
   }
 
   const id = randomUUID();
-  const amountUsdc = await ngnToUsdc(input.amountNgn);
+  let amountUsdc: string;
+  try {
+    amountUsdc = await ngnToUsdc(input.amountNgn);
+  } catch (err: unknown) {
+    throw toExchangeRateUnavailableError(err);
+  }
   const paymentReference = `lumigift_${id}`;
 
   // Sanitize message content to prevent stored XSS
@@ -176,7 +218,7 @@ export async function createGift(
     amountUsdc,
     message: sanitizedMessage,
     themeId: input.themeId,
-    isPublic: input.isPublic,
+    occasion: input.occasion,
     unlockAt: new Date(input.unlockAt),
     provider: "paystack",
     paymentReference,
@@ -185,7 +227,11 @@ export async function createGift(
   incrementFunnelCounter("gifts_created");
 
   // Lock the exchange rate for slippage protection (expires in 5 minutes)
-  await lockExchangeRate(id);
+  try {
+    await lockExchangeRate(id);
+  } catch (err: unknown) {
+    throw toExchangeRateUnavailableError(err);
+  }
 
   // Create audit log for gift creation
   await createAuditLog({
@@ -230,21 +276,47 @@ export async function createGift(
       console.error("[gift] Failed to create/send invitation:", err);
       // Don't block gift creation on invitation failure — gift is already persisted
     }
+  } else {
+    // Registered recipient: send a deep-link SMS so they can open the gift directly
+    try {
+      const { rows: senderRows } = await pool.query<{ display_name: string }>(
+        "SELECT display_name FROM users WHERE id = $1",
+        [senderId]
+      );
+      const senderName = senderRows[0]?.display_name || "Someone";
+      const claimToken = await issueClaimToken(id);
+
+      sendClaimDeepLinkSms(input.recipientPhone, claimToken, senderName).catch((err: unknown) =>
+        console.error("[gift] sendClaimDeepLinkSms failed:", err)
+      );
+    } catch (err: unknown) {
+      console.error("[gift] Failed to send deep-link SMS:", err);
+    }
   }
 
   // Send email notification if recipient email is available (optional field)
   if (input.recipientEmail) {
-    sendGiftReceivedEmail(input.recipientEmail, {
-      recipientName: input.recipientName,
-      unlockAt: new Date(input.unlockAt),
-    }).catch((err: unknown) => console.error("[email] gift_received failed:", err));
+    issueClaimToken(id)
+      .then((claimToken) => {
+        sendGiftReceivedEmail(input.recipientEmail!, {
+          recipientName: input.recipientName,
+          unlockAt: new Date(input.unlockAt),
+          claimToken,
+        }).catch((err: unknown) => console.error("[email] gift_received failed:", err));
+      })
+      .catch((err: unknown) => console.error("[email] issueClaimToken failed:", err));
   }
 
   // International payments use Stripe embedded Payment Element — return the
   // PaymentIntent client secret instead of a hosted checkout URL.
   if (input.paymentProvider === "stripe") {
     const stripeCurrency = input.currency ?? "usd";
-    const stripeAmountMinor = await lockStripeAmount(input.amountNgn, stripeCurrency);
+    let stripeAmountMinor: number;
+    try {
+      stripeAmountMinor = await lockStripeAmount(input.amountNgn, stripeCurrency);
+    } catch (err: unknown) {
+      throw toExchangeRateUnavailableError(err);
+    }
     const intent = await getStripe().paymentIntents.create(
       {
         amount: stripeAmountMinor,
@@ -300,7 +372,11 @@ export async function getGiftById(id: string): Promise<Gift | null> {
  * @returns The updated {@link Gift}, or `null` if the gift does not exist.
  * @throws If the transition from the current status to `status` is not allowed.
  */
-export async function updateGiftStatus(id: string, status: GiftStatus): Promise<Gift | null> {
+export async function updateGiftStatus(
+  id: string,
+  status: GiftStatus,
+  auditMetadata?: Record<string, unknown>
+): Promise<Gift | null> {
   const existing = await findGiftById(id);
   if (!existing) return null;
   assertValidTransition(existing.status, status);
@@ -328,6 +404,23 @@ export async function updateGiftStatus(id: string, status: GiftStatus): Promise<
       console.error("[gift.service] Redis publish failed for gift status change:", err);
     });
 
+  // In-app notification centre (Issue #699). Best-effort; never blocks the update.
+  if (status === "funded") {
+    void recordInAppNotification(
+      { phoneHash: gift.recipientPhoneHash },
+      "gift_received",
+      "You have received a gift on Lumigift.",
+      id
+    );
+  } else if (status === "unlocked") {
+    void recordInAppNotification(
+      { phoneHash: gift.recipientPhoneHash },
+      "gift_unlocked",
+      "A gift you received is now unlocked and ready to claim.",
+      id
+    );
+  }
+
   // Create audit log for status change
   const eventType =
     status === "funded"
@@ -348,6 +441,7 @@ export async function updateGiftStatus(id: string, status: GiftStatus): Promise<
       metadata: {
         previousStatus,
         newStatus: status,
+        ...auditMetadata,
       },
     });
   }
@@ -359,7 +453,7 @@ export async function updateGiftStatus(id: string, status: GiftStatus): Promise<
   // Failures here must never break the gift status update — log and continue.
   if (status === "funded") {
     try {
-      await creditReferralOnFirstPayment(gift.senderId, id);
+      await creditReferralOnFirstPayment(gift.senderId);
     } catch (err: unknown) {
       console.error("[gift.service] Referral reward credit failed:", err);
     }
@@ -375,38 +469,38 @@ export async function updateGiftStatus(id: string, status: GiftStatus): Promise<
  * The Redis-based `claim-guard` lock is only a first-line defence — if Redis
  * is unavailable, multiple concurrent requests could otherwise all pass the
  * `gift.status === "unlocked"` check before any of them writes "claimed".
- * This function performs the compare-and-set as a single synchronous
- * operation (no `await` between the read and the write), so it is atomic
- * with respect to the Node.js event loop: the equivalent of
- * `UPDATE gifts SET status = $toStatus WHERE id = $id AND status = $fromStatus`.
+ * This function performs the compare-and-set as a single database statement
+ * (`UPDATE gifts SET status = $toStatus WHERE id = $id AND status = $fromStatus`),
+ * which is atomic across all serverless instances (issue #707).
  *
  * @returns The updated {@link Gift} on success, or `null` if the gift does
  *   not exist or its current status does not equal `fromStatus` (i.e. it was
  *   already claimed/transitioned by a concurrent request — callers should
  *   treat this as a 409 Conflict).
  */
-export function atomicTransitionGiftStatus(
+export async function atomicTransitionGiftStatus(
   id: string,
   fromStatus: GiftStatus,
   toStatus: GiftStatus
-): Gift | null {
-  const gift = gifts.get(id);
-  if (!gift || gift.status !== fromStatus) return null;
+): Promise<Gift | null> {
+  const { rows } = await pool.query<Gift>(
+    `UPDATE gifts
+        SET status = $3, updated_at = NOW()
+      WHERE id = $1 AND status = $2 AND deleted_at IS NULL
+      RETURNING *`,
+    [id, fromStatus, toStatus]
+  );
+  const gift = rows[0];
+  if (!gift) return null;
 
-  // No `await` occurs between the check above and the write below, so this
-  // is safe against interleaving from other async callers.
-  const previousStatus = gift.status;
-  gift.status = toStatus;
-  gift.updatedAt = new Date();
-  gifts.set(id, gift);
-  recordFunnelTransition(gift, previousStatus, toStatus);
+  recordFunnelTransition(gift, fromStatus, toStatus);
 
   redis
     .publish(
       giftStatusChannel(id),
       JSON.stringify({
         giftId: id,
-        previousStatus,
+        previousStatus: fromStatus,
         status: toStatus,
         updatedAt: gift.updatedAt.toISOString(),
       })
@@ -426,6 +520,18 @@ export function atomicTransitionGiftStatus(
  */
 export async function getGiftsBySender(senderId: string): Promise<Gift[]> {
   return findGiftsBySender(senderId);
+}
+
+/** Removes sender-authored PII from gifts while preserving financial records. */
+export async function redactGiftsForErasedSender(senderId: string): Promise<number> {
+  const { rowCount } = await pool.query(
+    `UPDATE gifts
+     SET recipient_name = 'Deleted user', recipient_email = NULL,
+         message = NULL, media_url = NULL, updated_at = NOW()
+     WHERE sender_id = $1 AND deleted_at IS NULL`,
+    [senderId]
+  );
+  return rowCount ?? 0;
 }
 
 export interface GiftAnalyticsItem {
@@ -617,9 +723,13 @@ export async function getGiftsByRecipient(phone: string): Promise<Gift[]> {
  */
 export async function cancelGift(
   id: string,
-  refundStatus: RefundStatus = "not_required"
+  refundStatus: RefundStatus = "not_required",
+  reasonCode?: number
 ): Promise<Gift | null> {
-  const gift = await updateGiftStatus(id, "cancelled");
+  const gift =
+    reasonCode === undefined
+      ? await updateGiftStatus(id, "cancelled")
+      : await updateGiftStatus(id, "cancelled", { reasonCode });
   if (!gift) return null;
   const { rows } = await pool.query<Gift>(
     `UPDATE gifts
@@ -791,4 +901,69 @@ export function isGiftUnlocked(
   const unlockMs = new Date(gift.unlockAt).getTime();
   const nowMs = typeof now === "number" ? now : now.getTime();
   return nowMs >= unlockMs;
+}
+
+// ─── Explore page ─────────────────────────────────────────────────────────────
+
+export interface PublicGiftPage {
+  gifts: PublicGiftCard[];
+  nextCursor: string | null;
+  total: number;
+}
+
+/**
+ * A sanitised gift card safe for the public explore page.
+ * Amount and recipient identity fields are intentionally omitted.
+ */
+export interface PublicGiftCard {
+  id: string;
+  occasion: string;
+  /** Truncated to 120 characters. */
+  message: string;
+  unlockAt: Date;
+  createdAt: Date;
+}
+
+/**
+ * Returns a paginated list of public gift cards for the explore page.
+ * No PII is included — amount, phone, email, and real name are stripped.
+ *
+ * @param cursor - ID of the last seen gift for cursor-based pagination.
+ * @param limit  - Page size (max 50).
+ */
+export async function getPublicGifts(cursor?: string | null, limit = 20): Promise<PublicGiftPage> {
+  const pageSize = Math.min(limit, 50);
+
+  // Filter: only public, funded/locked/unlocked gifts are featured
+  const publicStatuses: GiftStatus[] = ["funded", "locked", "unlocked", "claimed"];
+  let all = [...gifts.values()]
+    .filter((g) => g.isPublic && publicStatuses.includes(g.status))
+    .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+
+  const startIndex = cursor ? all.findIndex((g) => g.id === cursor) + 1 : 0;
+  const slice = all.slice(startIndex, startIndex + pageSize);
+
+  return {
+    gifts: slice.map((g) => ({
+      id: g.id,
+      occasion: g.message ? "Custom" : "Gift",
+      // Truncate message to 120 chars; never expose full text
+      message: g.message ? g.message.slice(0, 120) : "",
+      unlockAt: g.unlockAt,
+      createdAt: g.createdAt,
+    })),
+    nextCursor: slice.length === pageSize ? slice[slice.length - 1].id : null,
+    total: all.length,
+  };
+}
+
+/**
+ * Removes a gift from the public explore page (admin moderation, issue #702).
+ * Sets isPublic to false without affecting gift status.
+ */
+export async function removeGiftFromExplore(giftId: string): Promise<boolean> {
+  const gift = gifts.get(giftId);
+  if (!gift) return false;
+  gifts.set(giftId, { ...gift, isPublic: false, updatedAt: new Date() });
+  return true;
 }

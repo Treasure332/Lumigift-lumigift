@@ -118,6 +118,17 @@ describe("cancelGiftForSender", () => {
     expect(mockCancel).not.toHaveBeenCalled();
   });
 
+  it("leaves the gift active when the provider reports a failed refund", async () => {
+    mockRefund.mockResolvedValue({ status: "failed" });
+
+    await expect(cancelGiftForSender(makeGift({ status: "funded" }))).rejects.toMatchObject({
+      code: "REFUND_FAILED",
+      httpStatus: 502,
+    });
+
+    expect(mockCancel).not.toHaveBeenCalled();
+  });
+
   it("rejects ineligible gifts with GIFT_NOT_CANCELLABLE", async () => {
     const err = await cancelGiftForSender(makeGift({ status: "claimed" })).catch((e) => e);
     expect(err).toBeInstanceOf(AppError);

@@ -16,8 +16,10 @@ interface GiftPreviewProps {
   /** Called when the user clicks the retry button inside the error banner */
   onRetry?: () => void;
   loading: boolean;
-  /** Structured error state — replaces the old plain-string error prop */
+  /** Structured error state — used by the wizard flow */
   apiError?: ApiErrorState | null;
+  /** Plain-string submission error — rendered as a dismissible alert */
+  error?: string | null;
 }
 
 export function GiftPreview({
@@ -28,6 +30,7 @@ export function GiftPreview({
   onRetry,
   loading,
   apiError,
+  error,
 }: GiftPreviewProps) {
   const unlockDate = formatUnlockDate(data.unlockAt);
   const usdcLabel =
@@ -70,6 +73,12 @@ export function GiftPreview({
       </dl>
 
       {apiError && <ApiErrorBanner error={apiError} onRetry={onRetry} />}
+
+      {error && (
+        <p className={styles.error} role="alert">
+          {error}
+        </p>
+      )}
 
       <div className={styles.actions}>
         <Button variant="secondary" onClick={onEdit} disabled={loading}>

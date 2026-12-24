@@ -56,7 +56,7 @@ export interface CreateGiftDbInput {
   message?: string;
   mediaUrl?: string;
   themeId?: string;
-  isPublic?: boolean;
+  occasion?: string;
   unlockAt: Date;
   /** Payment provider used for this gift */
   provider?: "paystack" | "stripe";
@@ -79,12 +79,13 @@ export interface GiftDbRow {
   message: string | null;
   media_url: string | null;
   theme_id?: string | null;
-  is_public?: boolean;
+  occasion?: string | null;
   unlock_at: Date;
   status: GiftStatus;
   contract_id: string | null;
   stellar_tx_hash: string | null;
   claim_tx_hash: string | null;
+  reaction_count?: number | string;
   payment_currency?: string | null;
   payment_amount?: string | null;
   created_at: Date;
@@ -105,12 +106,13 @@ export function rowToGift(row: GiftDbRow): Gift {
     message: row.message ?? undefined,
     mediaUrl: row.media_url ?? undefined,
     themeId: row.theme_id ?? undefined,
-    isPublic: row.is_public ?? false,
+    occasion: row.occasion ?? undefined,
     unlockAt: new Date(row.unlock_at),
     status: row.status,
     contractId: row.contract_id ?? undefined,
     stellarTxHash: row.stellar_tx_hash ?? undefined,
     claimTxHash: row.claim_tx_hash ?? undefined,
+    reactionCount: row.reaction_count != null ? Number(row.reaction_count) : undefined,
     paymentCurrency: row.payment_currency ?? undefined,
     paymentAmount: row.payment_amount != null ? Number(row.payment_amount) : undefined,
     createdAt: new Date(row.created_at),
@@ -164,7 +166,7 @@ export async function persistGiftWithPaymentRef(input: CreateGiftDbInput): Promi
       `INSERT INTO gifts (
           id, sender_id, recipient_phone_hash, recipient_name, recipient_email,
           amount_ngn, amount_usdc, message, media_url, unlock_at,
-          theme_id, is_public, payment_currency, payment_amount, status, created_at, updated_at
+          theme_id, payment_currency, payment_amount, occasion, status, created_at, updated_at
         ) VALUES (
           $1, $2, $3, $4, $5,
           $6, $7, $8, $9, $10,
@@ -186,6 +188,7 @@ export async function persistGiftWithPaymentRef(input: CreateGiftDbInput): Promi
         input.isPublic ?? false,
         input.paymentCurrency ?? "ngn",
         input.paymentAmount ?? null,
+        input.occasion ?? null,
       ]
     );
 
@@ -296,7 +299,11 @@ export async function findGiftById(id: string): Promise<Gift | null> {
 export async function findGiftsBySender(senderId: string): Promise<Gift[]> {
   // Uses idx_gifts_sender_created (migration 0010) for the sender_id filter + created_at ordering.
   const { rows } = await readPool.query<GiftDbRow>(
-    `SELECT * FROM gifts WHERE sender_id = $1 ORDER BY created_at DESC`,
+    `SELECT gifts.*,
+            (SELECT COUNT(*) FROM gift_reactions WHERE gift_id = gifts.id) AS reaction_count
+       FROM gifts
+      WHERE sender_id = $1
+      ORDER BY created_at DESC`,
     [senderId]
   );
   return rows.map(rowToGift);
@@ -474,28 +481,16 @@ export async function findGiftsBySenderCursor(
   cursor?: string | null
 ): Promise<GiftPage> {
   const limit = options.limit ?? 20;
-  const params: unknown[] = [senderId];
-  const conditions: string[] = ["sender_id = $1", "deleted_at IS NULL"];
-
-  if (options.status) {
-    params.push(options.status);
-    conditions.push(`status = $${params.length}`);
-  }
-
-  if (cursor) {
-    const cursorDate = new Date(cursor);
-    params.push(cursorDate);
-    conditions.push(`created_at < $${params.length}`);
-  }
-
-  params.push(limit + 1);
-
+  // Null status/cursor disables that predicate, so the SQL text stays constant.
   const { rows } = await readPool.query<GiftDbRow>(
     `SELECT * FROM gifts
-      WHERE ${conditions.join(" AND ")}
+      WHERE sender_id = $1
+        AND deleted_at IS NULL
+        AND ($2::text IS NULL OR status = $2::text)
+        AND ($3::timestamptz IS NULL OR created_at < $3::timestamptz)
       ORDER BY created_at DESC, id DESC
-      LIMIT $${params.length}`,
-    params
+      LIMIT $4`,
+    [senderId, options.status || null, cursor ? new Date(cursor) : null, limit + 1]
   );
 
   const hasMore = rows.length > limit;
@@ -522,28 +517,25 @@ export async function findGiftsBySenderOffset(
   offset = 0
 ): Promise<{ gifts: Gift[]; total: number }> {
   const limit = options.limit ?? 20;
-  const params: unknown[] = [senderId];
-  const conditions: string[] = ["sender_id = $1", "deleted_at IS NULL"];
-
-  if (options.status) {
-    params.push(options.status);
-    conditions.push(`status = $${params.length}`);
-  }
-
-  const where = conditions.join(" AND ");
+  // Null status disables the filter, so the SQL text stays constant.
+  const status = options.status || null;
 
   const countResult = await readPool.query<{ count: string }>(
-    `SELECT COUNT(*) AS count FROM gifts WHERE ${where}`,
-    params
+    `SELECT COUNT(*) AS count FROM gifts
+      WHERE sender_id = $1
+        AND deleted_at IS NULL
+        AND ($2::text IS NULL OR status = $2::text)`,
+    [senderId, status]
   );
 
-  const pageParams = [...params, limit, offset];
   const { rows } = await readPool.query<GiftDbRow>(
     `SELECT * FROM gifts
-      WHERE ${where}
+      WHERE sender_id = $1
+        AND deleted_at IS NULL
+        AND ($2::text IS NULL OR status = $2::text)
       ORDER BY created_at DESC, id DESC
-      LIMIT $${pageParams.length - 1} OFFSET $${pageParams.length}`,
-    pageParams
+      LIMIT $3 OFFSET $4`,
+    [senderId, status, limit, offset]
   );
 
   return {

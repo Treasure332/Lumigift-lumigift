@@ -146,6 +146,7 @@ const routes: Array<{ name: string; path: string }> = [
   { name: 'register', path: '/auth/register' },
   { name: 'profile', path: '/profile' },
   { name: 'notifications', path: '/notifications' },
+  { name: 'wishlist', path: '/wishlist/visual-wishlist' },
 ];
 
 const colorSchemes: Array<'light' | 'dark'> = ['light', 'dark'];
@@ -166,7 +167,6 @@ for (const route of routes) {
         fullPage: true,
         animations: 'disabled',
         caret: 'hide',
-        maxDiffPixelRatio: 0.02,
       });
     });
   }

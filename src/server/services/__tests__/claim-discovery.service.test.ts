@@ -9,7 +9,11 @@ import type { Gift } from "@/types";
 jest.mock("@/lib/otp", () => ({ verifyOtp: jest.fn() }));
 jest.mock("../gift.service", () => ({ getGiftsByRecipient: jest.fn() }));
 
-import { discoverGiftsForRecipient, VERIFICATION_FAILED_MESSAGE } from "../claim-discovery.service";
+import {
+  countPendingClaims,
+  discoverGiftsForRecipient,
+  VERIFICATION_FAILED_MESSAGE,
+} from "../claim-discovery.service";
 import { verifyOtp } from "@/lib/otp";
 import { getGiftsByRecipient } from "../gift.service";
 
@@ -98,5 +102,28 @@ describe("discoverGiftsForRecipient", () => {
       expect(g).not.toHaveProperty("message");
       expect(g).not.toHaveProperty("recipientPhoneHash");
     }
+  });
+});
+
+describe("countPendingClaims (issue #634)", () => {
+  it("counts funded, locked and unlocked gifts only", async () => {
+    mockByRecipient.mockResolvedValue([
+      makeGift({ id: "a", status: "funded" }),
+      makeGift({ id: "b", status: "locked" }),
+      makeGift({ id: "c", status: "unlocked" }),
+      makeGift({ id: "d", status: "claimed" }),
+      makeGift({ id: "e", status: "cancelled" }),
+      makeGift({ id: "f", status: "expired" }),
+      makeGift({ id: "g", status: "pending" }),
+    ]);
+
+    await expect(countPendingClaims("+2348012345678")).resolves.toBe(3);
+    expect(mockByRecipient).toHaveBeenCalledWith("+2348012345678");
+  });
+
+  it("returns 0 when there are no gifts and never requires an OTP", async () => {
+    mockByRecipient.mockResolvedValue([]);
+    await expect(countPendingClaims("+2348012345678")).resolves.toBe(0);
+    expect(mockVerify).not.toHaveBeenCalled();
   });
 });

@@ -40,7 +40,7 @@ describe("useGiftDraft", () => {
     expect(result.current.readDraft()).toMatchObject(draft);
   });
 
-  it("clears the draft from sessionStorage", () => {
+  it("clears the draft from localStorage", () => {
     const { result } = renderHook(() => useGiftDraft());
 
     act(() => {
@@ -52,20 +52,39 @@ describe("useGiftDraft", () => {
     });
 
     expect(result.current.readDraft()).toBeNull();
-    expect(sessionStorage.getItem(STORAGE_KEY)).toBeNull();
+    expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
   });
 
   it("does NOT store phone numbers — phone field is absent from the type", () => {
     // This is a compile-time guarantee enforced by GiftDraft type,
-    // but we also verify no 'phone' key ends up in sessionStorage.
+    // but we also verify no 'phone' key ends up in localStorage.
     const { result } = renderHook(() => useGiftDraft());
 
     act(() => {
       result.current.saveDraft({ step: 1, recipientName: "Joe" });
     });
 
-    const raw = sessionStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(STORAGE_KEY);
     expect(raw).not.toContain("phone");
+  });
+
+  it("never persists a recipient phone number in plain text", () => {
+    const { result } = renderHook(() => useGiftDraft());
+    const phone = "08031234567";
+
+    act(() => {
+      // Phone is not part of GiftDraft; even if a caller smuggles it in,
+      // it must not reach localStorage in plain text.
+      result.current.saveDraft({
+        step: 1,
+        recipientName: "Joe",
+        ...({ recipientPhone: phone } as unknown as Partial<GiftDraft>),
+      } as GiftDraft);
+    });
+
+    const raw = localStorage.getItem(STORAGE_KEY) ?? "";
+    expect(raw).not.toContain(phone);
+    expect(raw).not.toContain("recipientPhone");
   });
 
   it("does NOT store payment secrets — paymentProvider field is absent", () => {
@@ -75,20 +94,20 @@ describe("useGiftDraft", () => {
       result.current.saveDraft({ step: 3, amountNgn: 10000 });
     });
 
-    const raw = sessionStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(STORAGE_KEY);
     expect(raw).not.toContain("payment");
     expect(raw).not.toContain("secret");
     expect(raw).not.toContain("otp");
   });
 
-  it("returns null for malformed sessionStorage data", () => {
-    sessionStorage.setItem(STORAGE_KEY, "not-valid-json{{");
+  it("returns null for malformed localStorage data", () => {
+    localStorage.setItem(STORAGE_KEY, "not-valid-json{{");
     const { result } = renderHook(() => useGiftDraft());
     expect(result.current.readDraft()).toBeNull();
   });
 
   it("returns null when stored object lacks a numeric step", () => {
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ recipientName: "no step" }));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ recipientName: "no step" }));
     const { result } = renderHook(() => useGiftDraft());
     expect(result.current.readDraft()).toBeNull();
   });
@@ -180,5 +199,85 @@ describe("useGiftDraft", () => {
 
     expect(result.current.readDraft()).toBeNull();
     expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
+  });
+
+  it("hydrates initial state from localStorage on mount", () => {
+    const stored: GiftDraft = {
+      step: 2,
+      recipientName: "Amara",
+      amountNgn: 5000,
+      message: "Happy birthday!",
+      unlockAt: "2030-01-01T00:00",
+    };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
+
+    const { result } = renderHook(() => useGiftDraft());
+
+    expect(result.current.readDraft()).toMatchObject(stored);
+  });
+
+  it("debounces persistence to localStorage by 500 ms", () => {
+    jest.useFakeTimers();
+    try {
+      const { result } = renderHook(() => useGiftDraft());
+
+      act(() => {
+        result.current.saveDraft({ step: 1, recipientName: "A" });
+        result.current.saveDraft({ step: 1, recipientName: "Am" });
+        result.current.saveDraft({ step: 1, recipientName: "Ama" });
+      });
+
+      // Nothing written yet — writes are debounced.
+      expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
+
+      act(() => {
+        jest.advanceTimersByTime(499);
+      });
+      expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
+
+      act(() => {
+        jest.advanceTimersByTime(1);
+      });
+
+      const raw = localStorage.getItem(STORAGE_KEY);
+      expect(raw).not.toBeNull();
+      expect(JSON.parse(raw as string)).toMatchObject({
+        step: 1,
+        recipientName: "Ama",
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("clears localStorage on successful submission", () => {
+    const { result } = renderHook(() => useGiftDraft());
+
+    act(() => {
+      result.current.saveDraft({ step: 3, recipientName: "Amara", amountNgn: 5000 });
+    });
+    expect(localStorage.getItem(STORAGE_KEY)).not.toBeNull();
+
+    act(() => {
+      result.current.clearDraft();
+    });
+
+    expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
+    expect(result.current.readDraft()).toBeNull();
+  });
+
+  it("clears localStorage on explicit discard", () => {
+    const { result } = renderHook(() => useGiftDraft());
+
+    act(() => {
+      result.current.saveDraft({ step: 2, recipientName: "Temi" });
+    });
+
+    act(() => {
+      result.current.discardDraft();
+    });
+
+    expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
+    expect(result.current.readDraft()).toBeNull();
   });
 });

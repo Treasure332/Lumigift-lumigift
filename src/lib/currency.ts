@@ -58,10 +58,12 @@ function toFiniteNumber(amount: CurrencyAmount): number {
   return numericAmount;
 }
 
+/** Formats an amount as Naira for display. Throws `TypeError` for non-finite input. */
 export function formatNGN(amount: CurrencyAmount): string {
   return NGN_FORMATTER.format(toFiniteNumber(amount));
 }
 
+/** Formats an amount as USDC for display with the `USDC` suffix. Throws `TypeError` for non-finite input. */
 export function formatUSDC(amount: CurrencyAmount): string {
   return `${USDC_FORMATTER.format(toFiniteNumber(amount))} USDC`;
 }
