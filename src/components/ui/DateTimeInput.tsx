@@ -142,6 +142,119 @@ export const DateTimeInput = forwardRef<HTMLInputElement, DateTimeInputProps>(
       onChange?.(utcIso);
     }
 
+    /**
+     * Keyboard operability for the custom datetime widget (WCAG 2.1 SC 2.1.1).
+     *
+     * Native <input type="datetime-local"> support for arrow keys varies across
+     * browsers (and is absent in some), so we provide a fallback:
+     *  - ArrowUp / ArrowDown: increment / decrement the focused date or time
+     *    segment by one unit (day, month, year, hour, minute).
+     *  - ArrowLeft / ArrowRight: move between segments.
+     * When the browser already handles the key (i.e. it changed the value or
+     * moved the selection), we do nothing so we never double-step.
+     */
+    function handleKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+      const key = e.key;
+      if (key !== "ArrowUp" && key !== "ArrowDown" && key !== "ArrowLeft" && key !== "ArrowRight") {
+        return;
+      }
+
+      const input = e.currentTarget;
+
+      // If the browser already handled the key (value changed or caret moved),
+      // leave it alone.
+      const valueBefore = input.value;
+      const selectionBefore = input.selectionStart;
+
+      // Determine which segment the caret is in for "YYYY-MM-DDTHH:mm".
+      // Positions: 0-3 year, 5-6 month, 8-9 day, 11-12 hour, 14-15 minute.
+      const caret = input.selectionStart ?? 0;
+      const segment: "year" | "month" | "day" | "hour" | "minute" =
+        caret <= 4
+          ? "year"
+          : caret <= 7
+            ? "month"
+            : caret <= 10
+              ? "day"
+              : caret <= 13
+                ? "hour"
+                : "minute";
+
+      if (key === "ArrowLeft" || key === "ArrowRight") {
+        // Move the caret to the start of the adjacent segment. The browser
+        // usually does this natively; only intervene if the caret did not move.
+        const segmentStarts = [0, 5, 8, 11, 14];
+        const currentIndex = segmentStarts.findIndex((start, i) => {
+          const end = i < segmentStarts.length - 1 ? segmentStarts[i + 1] - 1 : 16;
+          return caret >= start && caret <= end;
+        });
+        const targetIndex =
+          key === "ArrowLeft"
+            ? Math.max(0, currentIndex - 1)
+            : Math.min(segmentStarts.length - 1, currentIndex + 1);
+        const targetPos = segmentStarts[targetIndex];
+
+        // Let the browser handle it first; if it didn't move the caret, move it.
+        requestAnimationFrame(() => {
+          if (input.selectionStart === selectionBefore && input.value === valueBefore) {
+            input.setSelectionRange(targetPos, targetPos);
+          }
+        });
+        return;
+      }
+
+      // ArrowUp / ArrowDown: step the focused segment by one unit.
+      const base = valueBefore || localValue || minAttr;
+      if (!base) return;
+
+      const [datePart, timePart = "00:00"] = base.split("T");
+      const [yearStr, monthStr, dayStr] = datePart.split("-");
+      const [hourStr, minuteStr] = timePart.split(":");
+
+      const date = new Date(
+        Number(yearStr),
+        Number(monthStr) - 1,
+        Number(dayStr),
+        Number(hourStr),
+        Number(minuteStr),
+        0,
+        0
+      );
+      if (isNaN(date.getTime())) return;
+
+      const delta = key === "ArrowUp" ? 1 : -1;
+      switch (segment) {
+        case "year":
+          date.setFullYear(date.getFullYear() + delta);
+          break;
+        case "month":
+          date.setMonth(date.getMonth() + delta);
+          break;
+        case "day":
+          date.setDate(date.getDate() + delta);
+          break;
+        case "hour":
+          date.setHours(date.getHours() + delta);
+          break;
+        case "minute":
+          date.setMinutes(date.getMinutes() + delta);
+          break;
+      }
+
+      // Format back to the local "YYYY-MM-DDTHH:mm" value the input expects.
+      const pad = (n: number) => String(n).padStart(2, "0");
+      const nextLocal = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(
+        date.getDate()
+      )}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+
+      // Respect min/max bounds.
+      if (minAttr && nextLocal < minAttr) return;
+      if (maxAttr && nextLocal > maxAttr) return;
+
+      e.preventDefault();
+      onChange?.(localDateTimeToUtcIso(nextLocal));
+    }
+
     return (
       <div className={[styles.wrapper, className].filter(Boolean).join(" ")}>
         <label className={styles.label} htmlFor={inputId}>
@@ -156,6 +269,7 @@ export const DateTimeInput = forwardRef<HTMLInputElement, DateTimeInputProps>(
           className={[styles.input, error ? styles.inputError : ""].filter(Boolean).join(" ")}
           value={localValue}
           onChange={handleChange}
+          onKeyDown={handleKeyDown}
           min={minAttr}
           max={maxAttr}
           disabled={disabled}
