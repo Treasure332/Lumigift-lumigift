@@ -16,6 +16,7 @@ import { TemplateSelector } from "./TemplateSelector";
 import { WizardProgress } from "./WizardProgress";
 import { GiftPreviewCard } from "./GiftPreviewCard";
 import { ThemePicker } from "./ThemePicker";
+import { GiftMessageEditor } from "./GiftMessageEditor";
 import { BLANK_TEMPLATE, type GiftTemplate } from "@/lib/giftTemplates";
 import styles from "./GiftWizard.module.css";
 

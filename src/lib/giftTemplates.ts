@@ -2,6 +2,7 @@ import type { GiftThemeId } from "./giftThemes";
 
 export interface GiftTemplate {
   id: string;
+  occasionType: GiftOccasionType;
   occasion: string;
   emoji: string;
   suggestedMessage: string;
@@ -72,6 +73,7 @@ export const GIFT_TEMPLATES: GiftTemplate[] = [
 /** Template for a gift with no occasion and an empty suggested message. */
 export const BLANK_TEMPLATE: GiftTemplate = {
   id: "blank",
+  occasionType: "birthday",
   occasion: "Custom",
   emoji: "🎁",
   suggestedMessage: "",

@@ -87,6 +87,10 @@ describe("stripHtmlTags", () => {
     expect(stripHtmlTags("Just plain text")).toBe("Just plain text");
   });
 
+  it("should preserve Markdown formatting and line breaks while stripping HTML tags", () => {
+    expect(stripHtmlTags("**Bold**\n*italic* <b>safe</b>")).toBe("**Bold**\n*italic* safe");
+  });
+
   it("should handle malformed HTML", () => {
     expect(stripHtmlTags("<div>Unclosed tag")).toBe("Unclosed tag");
   });

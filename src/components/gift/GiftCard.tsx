@@ -12,6 +12,7 @@ import { ClaimButton } from "./ClaimButton";
 import { ShareGift } from "./ShareGift";
 import { CancelGiftButton, RefundStatusNotice } from "./CancelGiftButton";
 import { GiftReactionForm } from "./GiftReactionForm";
+import { GiftMessageText } from "./GiftMessageText";
 import styles from "./GiftCard.module.css";
 
 interface GiftCardProps {
@@ -91,7 +92,11 @@ export function GiftCard({ gift, perspective, recipientStellarKey }: GiftCardPro
         <span>{unlockLabel}</span>
       </div>
 
-      {gift.message && !isLocked && <p className={styles.message}>{gift.message}</p>}
+      {gift.message && !isLocked && (
+        <p className={styles.message}>
+          <GiftMessageText message={gift.message} />
+        </p>
+      )}
 
       {gift.stellarTxHash && (
         <div className={styles.meta}>
