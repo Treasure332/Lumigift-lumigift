@@ -90,5 +90,22 @@ export const GET = withErrorHandler(async (req: NextRequest) => {
     },
   });
 
-  return NextResponse.json<ApiResponse<AdminGiftPage>>({ success: true, data: result });
+  if (!includeEvents) {
+    return NextResponse.json<ApiResponse<AdminGiftPage>>({ success: true, data: result });
+  }
+
+  // Expose indexed Stellar events for the listed gifts (paginated, admin-only).
+  const giftIds = (result.items ?? [])
+    .map((gift) => gift.id)
+    .filter((id): id is string => typeof id === "string" && id.length > 0);
+
+  const events = await listRecentStellarEvents({
+    giftIds,
+    limit: pageSize,
+    cursor: searchParams.get("eventsCursor") || undefined,
+  });
+
+  return NextResponse.json<
+    ApiResponse<AdminGiftPage & { events: typeof events }>
+  >({ success: true, data: { ...result, events } });
 });

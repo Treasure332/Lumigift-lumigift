@@ -1,7 +1,6 @@
 import pool from "@/lib/db";
 import { sendExpiryGraceReminder } from "@/lib/sms";
 import { serverConfig } from "@/server/config";
-import { gifts, updateGiftStatus, isGiftUnlocked } from "./gift.service";
 import { incrementFunnelCounter } from "@/lib/metrics";
 import { runTtlKeeper } from "./ttl-keeper.service";
 import { recordInAppNotification } from "./in-app-notification.service";
@@ -188,6 +187,7 @@ export async function listSchedulerFailedGifts(): Promise<
  * @returns The number of gifts that were unlocked in this run.
  */
 export async function processUnlocks(now: Date = new Date()): Promise<number> {
+  const client = await pool.connect();
   let unlockedCount = 0;
   for (const gift of gifts.values()) {
     if (gift.status === "locked" && isGiftUnlocked(gift, now)) {
@@ -200,8 +200,17 @@ export async function processUnlocks(now: Date = new Date()): Promise<number> {
         await recordSchedulerFailure(gift.id, "unlock", err, now);
       }
     }
+
+    await client.query("COMMIT");
+    console.log("[scheduler] processUnlocks complete", { unlockedCount, now });
+    return unlockedCount;
+  } catch (err) {
+    await client.query("ROLLBACK");
+    console.error("[scheduler] processUnlocks transaction failed, rolled back", err);
+    throw err;
+  } finally {
+    client.release();
   }
-  return unlockedCount;
 }
 
 interface GiftRow {

@@ -98,3 +98,37 @@ COMMENT ON COLUMN stellar_event_log.payload IS
 COMMENT ON TABLE indexer_cursor IS
   'Durable cursor storage for the Stellar event indexer. '
   'Redis is used as a fast cache; this table is the source of truth for restarts.';
+
+-- ─── indexer_gap_alerts ───────────────────────────────────────────────────────
+-- Issue #708: Track detected indexing gaps so alerts can fire and gaps can be
+-- replayed. A gap is recorded when the indexer observes a ledger sequence jump
+-- larger than expected (missed ledgers) for a given indexer.
+
+ALTER TABLE indexer_cursor
+  ADD COLUMN IF NOT EXISTS last_processed_ledger INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS indexer_gap_alerts (
+  id            UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  indexer_name  TEXT        NOT NULL,
+  from_ledger   INTEGER     NOT NULL,
+  to_ledger     INTEGER     NOT NULL,
+  detected_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  replayed_at   TIMESTAMPTZ,
+  resolved      BOOLEAN     NOT NULL DEFAULT FALSE,
+  CONSTRAINT chk_indexer_gap_alerts_range CHECK (to_ledger >= from_ledger)
+);
+
+-- Index for replay queries: find unresolved gaps for an indexer ordered by range
+CREATE INDEX IF NOT EXISTS idx_indexer_gap_alerts_unresolved
+  ON indexer_gap_alerts(indexer_name, from_ledger, to_ledger)
+  WHERE resolved = FALSE;
+
+CREATE INDEX IF NOT EXISTS idx_indexer_gap_alerts_detected_at
+  ON indexer_gap_alerts(detected_at);
+
+COMMENT ON TABLE indexer_gap_alerts IS
+  'Detected indexing gaps (missed ledger ranges) for the Stellar event indexer. '
+  'Used to fire alerts and drive gap replay.';
+
+COMMENT ON COLUMN indexer_gap_alerts.resolved IS
+  'TRUE once the gap has been replayed and the missing ledgers processed.';
