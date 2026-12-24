@@ -3,6 +3,7 @@
 import { useState, useCallback, useId } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAuthGuard } from "@/hooks/useAuthGuard";
+import { SUPPORTED_LOCALES, useTranslation } from "@/i18n";
 import type { ApiResponse } from "@/types";
 import { formatUSDC } from "@/lib/currency";
 import styles from "./page.module.css";
@@ -301,6 +302,7 @@ function ProfileSkeleton() {
 export default function ProfilePage() {
   const { status: authStatus } = useAuthGuard();
   const queryClient = useQueryClient();
+  const { locale, setLocale } = useTranslation();
 
   // Track per-preference save errors (key: "channel:category")
   const [prefErrors, setPrefErrors] = useState<Record<string, string>>({});

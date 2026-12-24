@@ -184,6 +184,32 @@ export async function POST(req: NextRequest) {
         break;
     }
 
+    if (eventType === "charge.refunded" || eventType === "refund.updated") {
+      const refundObj =
+        eventType === "charge.refunded"
+          ? (event.data.object as Stripe.Charge)
+          : (event.data.object as Stripe.Refund);
+      const refund =
+        eventType === "charge.refunded"
+          ? (refundObj as Stripe.Charge).refunds?.data?.[0]
+          : (refundObj as Stripe.Refund);
+      const giftId = refund?.metadata?.giftId;
+      const refundReference = refund?.id ?? (refundObj as Stripe.Charge).id;
+
+      if (giftId) {
+        const refundStatus = refund?.status === "succeeded" ? "confirmed" : "processing";
+        await updateGiftRefund(giftId, {
+          refundStatus,
+          refundReference,
+        });
+
+        if (refundStatus === "confirmed") {
+          await updateGiftStatus(giftId, "cancelled");
+          recordStatusTransition(giftId, "locked", "cancelled", "webhook:stripe");
+        }
+      }
+    }
+
     recordWebhookSuccess("stripe", eventType, elapsed(), "processed");
     return NextResponse.json<ApiResponse<{ received: boolean }>>({
       success: true,

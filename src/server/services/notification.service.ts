@@ -25,6 +25,7 @@ import {
   sendGiftFundedAlert,
   sendGiftClaimReminder,
   sendAccountDeletionAlert,
+  sendRefundProcessedAlert,
 } from "@/lib/sms";
 
 // ─── Email adapter imports ────────────────────────────────────────────────────
@@ -35,7 +36,9 @@ import {
   sendClaimConfirmationEmail,
   sendAccountDeletionEmail,
   sendDataExportReadyEmail,
+  sendRefundProcessedEmail,
   type GiftEmailData,
+  type RefundProcessedEmailData,
 } from "@/lib/email";
 
 const log = serviceLogger("notification");
@@ -110,6 +113,15 @@ export type SmsAccountDeletionScheduledPayload = {
   cancelUrl: string;
 };
 
+export type SmsRefundProcessedPayload = {
+  type: "refund_processed";
+  phone: string;
+  amountUsdc: string;
+  /** "initiated" when the refund has been requested, "confirmed" once settled. */
+  refundStatus: "initiated" | "confirmed";
+  refundReference?: string;
+};
+
 export type SmsPayload =
   | SmsOtpPayload
   | SmsNewDeviceAlertPayload
@@ -158,13 +170,20 @@ export type EmailDataExportReadyPayload = {
   downloadUrl: string;
 };
 
+export type EmailRefundProcessedPayload = {
+  type: "refund_processed";
+  to: string;
+  data: RefundProcessedEmailData;
+};
+
 export type EmailPayload =
   | EmailGiftReceivedPayload
   | EmailUnlockReminderPayload
   | EmailGiftClaimReminderPayload
   | EmailClaimConfirmationPayload
   | EmailAccountDeletionScheduledPayload
-  | EmailDataExportReadyPayload;
+  | EmailDataExportReadyPayload
+  | EmailRefundProcessedPayload;
 
 /**
  * Union of all notification payloads.
@@ -272,6 +291,14 @@ async function dispatchSms(payload: SmsPayload): Promise<string | undefined> {
       await sendAccountDeletionAlert(payload.phone, payload.cancelUrl);
       return undefined;
     }
+    case "refund_processed": {
+      await sendRefundProcessedAlert(payload.phone, {
+        amountUsdc: payload.amountUsdc,
+        refundStatus: payload.refundStatus,
+        refundReference: payload.refundReference,
+      });
+      return undefined;
+    }
     default: {
       // Exhaustive check — TypeScript will catch unhandled variants at compile time
       const _exhaustive: never = payload;
@@ -309,6 +336,9 @@ async function dispatchEmail(payload: EmailPayload): Promise<void> {
       return;
     case "data_export_ready":
       await sendDataExportReadyEmail(payload.to, payload.downloadUrl);
+      return;
+    case "refund_processed":
+      await sendRefundProcessedEmail(payload.to, payload.data);
       return;
     default: {
       const _exhaustive: never = payload;
@@ -469,4 +499,80 @@ async function storeDedupResult(dedupKey: string, result: DeliveryResult): Promi
   const redis = await getRedisClient();
   await redis.set(redisKey, JSON.stringify(record), { EX: DEDUP_TTL_SECONDS });
   log.info({ dedupKey, status: result.status }, "[notification] Dedup result cached");
+}
+
+// ─── Refund notifications (Issue #717) ────────────────────────────────────────
+
+/** Input for notifying a gift sender that a refund was initiated or confirmed. */
+export interface RefundNotificationInput {
+  /** Gift identifier, used to build the idempotency key. */
+  giftId: string;
+  /** Sender email address (optional — skipped when absent). */
+  email?: string | null;
+  /** Sender phone number in E.164 format (optional — skipped when absent). */
+  phone?: string | null;
+  /** Refunded amount in USDC, as a string (e.g. "25.00"). */
+  amountUsdc: string;
+  /** Whether the refund was just initiated or has been confirmed. */
+  refundStatus: "initiated" | "confirmed";
+  /** Provider refund reference (Paystack/Stripe), when available. */
+  refundReference?: string | null;
+  /** Payment method used for the original payment. */
+  paymentMethod?: string | null;
+  /** Sender display name, when available. */
+  senderName?: string | null;
+}
+
+/**
+ * Notifies a gift sender that a refund has been initiated or confirmed.
+ *
+ * Uses the existing idempotent delivery + retry infrastructure:
+ *  - Email and SMS are dispatched independently; a failure on one channel
+ *    never prevents the other from being attempted.
+ *  - Dedup keys are derived from `giftId` + `refundStatus` so repeated calls
+ *    (e.g. webhook retries) do not re-notify the sender.
+ *  - Provider errors are swallowed and reported in the returned results.
+ *
+ * @returns The delivery results for each attempted channel.
+ */
+export async function sendRefundProcessedNotification(
+  input: RefundNotificationInput
+): Promise<{ email?: DeliveryResult; sms?: DeliveryResult }> {
+  const results: { email?: DeliveryResult; sms?: DeliveryResult } = {};
+  const dedupSuffix = `refund:${input.giftId}:${input.refundStatus}`;
+
+  if (input.email) {
+    results.email = await sendNotification(
+      NotificationChannel.Email,
+      {
+        type: "refund_processed",
+        to: input.email,
+        data: {
+          giftId: input.giftId,
+          amountUsdc: input.amountUsdc,
+          refundStatus: input.refundStatus,
+          refundReference: input.refundReference ?? undefined,
+          paymentMethod: input.paymentMethod ?? undefined,
+          senderName: input.senderName ?? undefined,
+        },
+      },
+      { dedupKey: `${dedupSuffix}:email` }
+    );
+  }
+
+  if (input.phone) {
+    results.sms = await sendNotification(
+      NotificationChannel.Sms,
+      {
+        type: "refund_processed",
+        phone: input.phone,
+        amountUsdc: input.amountUsdc,
+        refundStatus: input.refundStatus,
+        refundReference: input.refundReference ?? undefined,
+      },
+      { dedupKey: `${dedupSuffix}:sms` }
+    );
+  }
+
+  return results;
 }

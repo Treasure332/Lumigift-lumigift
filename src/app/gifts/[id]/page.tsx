@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { GiftCard } from "@/components/gift/GiftCard";
+import { GiftDetailClient } from "@/components/gift/GiftDetailClient";
 import { OfflineBanner } from "@/components/ui/OfflineBanner";
 import type { Gift } from "@/types";
 
