@@ -144,3 +144,160 @@ export const giftReactionSchema = z.strictObject({
 
 export type CreateOccasionInput = z.infer<typeof createOccasionSchema>;
 export type GiftReactionInput = z.infer<typeof giftReactionSchema>;
+
+// ─── API request bodies (issue #705) ────────────────────────────────────────────
+
+const requiredText = (message: string) => z.string({ message }).trim().min(1, message);
+
+const confirmationCode = z
+  .string({ message: "Enter the 6-digit confirmation code" })
+  .regex(/^\d{6}$/, "Enter the 6-digit confirmation code");
+
+export const giftGracePeriodSchema = z.object({
+  graceDays: z
+    .number({ message: "graceDays must be a non-negative integer" })
+    .int("graceDays must be a non-negative integer")
+    .min(0, "graceDays must be a non-negative integer"),
+});
+
+export const resolveReportSchema = z.object({
+  reportId: requiredText("reportId is required"),
+  action: z.enum(["approved", "removed"], {
+    message: "action must be one of: approved, removed",
+  }),
+});
+
+export const supportMessageSchema = z.object({ body: requiredText("body is required") });
+
+export const reassignSupportCaseSchema = z.object({
+  agentId: requiredText("agentId is required"),
+});
+
+export const createSupportCaseSchema = z.object({
+  giftId: requiredText("giftId must be a non-empty string").optional(),
+  reason: requiredText("reason is required"),
+  details: z.string().trim().optional(),
+});
+
+export const reportGiftSchema = z.object({ reason: requiredText("reason is required") });
+
+export const stripePaymentSchema = z.object({ giftId: requiredText("giftId is required") });
+
+export const webauthnLoginOptionsSchema = z.object({ phone: e164Phone });
+
+/** Only the fields we rely on are checked; the WebAuthn library verifies the rest. */
+export const webauthnLoginVerifySchema = z.object({
+  phone: e164Phone,
+  response: z.object({ id: requiredText("response.id is required") }).passthrough(),
+});
+
+const PASSKEY_REGISTRATION_ERROR = "Passkey registration failed. Please try again.";
+
+export const webauthnRegisterVerifySchema = z
+  .object({
+    id: z.string({ message: PASSKEY_REGISTRATION_ERROR }),
+    phoneOtpToken: z
+      .string({ message: PASSKEY_REGISTRATION_ERROR })
+      .min(1, PASSKEY_REGISTRATION_ERROR),
+  })
+  .passthrough();
+
+export const cancelDeletionSchema = z.object({
+  token: z
+    .string({ message: "Invalid or expired cancellation token" })
+    .uuid("Invalid or expired cancellation token"),
+});
+
+/** Shared by data export and account deletion, which both need a fresh OTP. */
+export const confirmOtpSchema = z.object({ confirmOtp: confirmationCode });
+
+export const updateUserPreferencesSchema = z
+  .object({ theme: z.enum(["dark", "light"]).optional() })
+  .strict()
+  .refine((v) => v.theme !== undefined, { message: "No updatable preferences provided" });
+
+export const updateNotificationsSchema = z.union([
+  z.object({ ids: z.array(z.string().uuid()).min(1) }),
+  z.object({ all: z.literal(true) }),
+  z.object({
+    preferences: z
+      .array(
+        z.object({
+          channel: z.enum(["sms", "email", "push"]),
+          category: z.enum(["security", "lifecycle", "marketing"]),
+          enabled: z.boolean(),
+        })
+      )
+      .min(1),
+  }),
+]);
+
+// ─── API query parameters (issue #705) ──────────────────────────────────────────
+
+/** Page size: must be a positive integer; values above `max` are clamped. */
+const pageSizeParam = (defaultValue: number, max: number) =>
+  z.coerce
+    .number()
+    .int()
+    .min(1)
+    .default(defaultValue)
+    .transform((n) => Math.min(n, max));
+
+const offsetParam = z.coerce.number().int().min(0).default(0);
+
+const dateParam = z
+  .string()
+  .refine((v) => !Number.isNaN(Date.parse(v)), "Must be a valid date")
+  .optional();
+
+const isOrderedRange = (q: { from?: string; to?: string }) =>
+  !q.from || !q.to || Date.parse(q.from) <= Date.parse(q.to);
+const rangeError = { message: "`from` must be before `to`", path: ["from"] };
+
+export const notificationsQuerySchema = z.object({
+  limit: pageSizeParam(20, 100),
+  offset: offsetParam,
+});
+
+export const adminReferralsQuerySchema = z.object({
+  limit: pageSizeParam(50, 100),
+  offset: offsetParam,
+});
+
+export const exploreQuerySchema = z.object({
+  cursor: z.string().optional(),
+  limit: pageSizeParam(20, 50),
+});
+
+export const transactionsQuerySchema = z.object({
+  cursor: z.string().optional(),
+  limit: pageSizeParam(25, 100),
+  status: z.string().optional(),
+});
+
+export const adminGiftsQuerySchema = z
+  .object({
+    search: z.string().optional(),
+    status: z.string().optional(),
+    from: dateParam,
+    to: dateParam,
+    cursor: z.string().optional(),
+    page: z.coerce.number().int().min(1).optional(),
+    pageSize: pageSizeParam(25, 100),
+    includeDeleted: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((v) => v === "true"),
+  })
+  .refine(isOrderedRange, rangeError);
+
+export const auditLogExportQuerySchema = z
+  .object({ format: z.enum(["csv", "json"]).default("csv"), from: dateParam, to: dateParam })
+  .refine(isOrderedRange, rangeError);
+
+export const exchangeRateQuoteQuerySchema = z.object({
+  amountNgn: z.coerce
+    .number({ message: "amountNgn must be a positive number" })
+    .finite("amountNgn must be a positive number")
+    .positive("amountNgn must be a positive number"),
+});

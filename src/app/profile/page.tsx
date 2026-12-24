@@ -64,6 +64,33 @@ const CHANNEL_LABELS: Record<string, string> = {
   push: "Push",
 };
 
+interface ReferralCodeResponse {
+  referralCode: string;
+  bonusNgn: number;
+}
+
+interface ReferralStatsResponse {
+  referralCount: number;
+  pendingRewardsNgn: number;
+  paidRewardsNgn: number;
+}
+
+async function fetchReferralCode(): Promise<ReferralCodeResponse> {
+  const res = await fetch("/api/v1/referrals/code");
+  const json: ApiResponse<ReferralCodeResponse> = await res.json();
+  if (!json.success)
+    throw new Error((json as { error?: string }).error ?? "Failed to load referral code");
+  return json.data;
+}
+
+async function fetchReferralStats(): Promise<ReferralStatsResponse> {
+  const res = await fetch("/api/v1/referrals/stats");
+  const json: ApiResponse<ReferralStatsResponse> = await res.json();
+  if (!json.success)
+    throw new Error((json as { error?: string }).error ?? "Failed to load referral stats");
+  return json.data;
+}
+
 async function fetchMe(): Promise<UserMeResponse> {
   const res = await fetch("/api/v1/users/me");
   const json: ApiResponse<UserMeResponse> = await res.json();
@@ -159,6 +186,87 @@ function PrefRow({ entry, onToggle, saving, error }: PrefRowProps) {
         aria-label={`${isMandatory ? "Always enabled: " : ""}${CHANNEL_LABELS[entry.channel]} notifications for ${CATEGORY_LABELS[entry.category]}`}
       />
     </div>
+  );
+}
+
+// ─── Sub-component: Referral invite ───────────────────────────────────────────
+
+function formatNgn(amount: number): string {
+  return `₦${amount.toLocaleString("en-NG")}`;
+}
+
+function ReferralSection() {
+  const [copied, setCopied] = useState(false);
+
+  const codeQuery = useQuery<ReferralCodeResponse, Error>({
+    queryKey: ["referrals", "code"],
+    queryFn: fetchReferralCode,
+    retry: false,
+  });
+
+  const statsQuery = useQuery<ReferralStatsResponse, Error>({
+    queryKey: ["referrals", "stats"],
+    queryFn: fetchReferralStats,
+    retry: false,
+    enabled: codeQuery.isSuccess,
+  });
+
+  // Programme disabled or unavailable: hide the section entirely.
+  if (!codeQuery.data) return null;
+
+  const { referralCode, bonusNgn } = codeQuery.data;
+  const origin = typeof window !== "undefined" ? window.location.origin : "";
+  const inviteLink = `${origin}/auth/register?ref=${encodeURIComponent(referralCode)}`;
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(inviteLink);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+    }
+  };
+
+  return (
+    <section className={styles.section} aria-labelledby="profile-referral-heading">
+      <h2 className={styles.sectionTitle} id="profile-referral-heading">
+        Invite friends
+      </h2>
+      <p className={styles.prefDesc}>
+        When a friend funds their first gift, you both receive {formatNgn(bonusNgn)} credit.
+      </p>
+      <dl>
+        <div className={styles.profileRow} style={{ marginTop: "var(--space-4)" }}>
+          <dt className={styles.label}>Your code</dt>
+          <dd className={styles.inviteCode}>{referralCode}</dd>
+        </div>
+        <div className={styles.profileRow} style={{ marginTop: "var(--space-4)" }}>
+          <dt className={styles.label}>Invite link</dt>
+          <dd className={styles.inviteLink}>{inviteLink}</dd>
+        </div>
+        {statsQuery.data && (
+          <>
+            <div className={styles.profileRow} style={{ marginTop: "var(--space-4)" }}>
+              <dt className={styles.label}>Referrals</dt>
+              <dd className={styles.value}>{statsQuery.data.referralCount}</dd>
+            </div>
+            <div className={styles.profileRow} style={{ marginTop: "var(--space-4)" }}>
+              <dt className={styles.label}>Pending rewards</dt>
+              <dd className={styles.value}>{formatNgn(statsQuery.data.pendingRewardsNgn)}</dd>
+            </div>
+            <div className={styles.profileRow} style={{ marginTop: "var(--space-4)" }}>
+              <dt className={styles.label}>Paid rewards</dt>
+              <dd className={styles.value}>{formatNgn(statsQuery.data.paidRewardsNgn)}</dd>
+            </div>
+          </>
+        )}
+      </dl>
+      <div className={styles.inviteActions}>
+        <button type="button" className="btn btn--secondary" onClick={handleCopy}>
+          {copied ? "Link copied" : "Copy invite link"}
+        </button>
+      </div>
+    </section>
   );
 }
 
@@ -355,6 +463,9 @@ export default function ProfilePage() {
             )}
           </dl>
         </section>
+
+        {/* ── Referral invite ─────────────────────────────────────────────── */}
+        <ReferralSection />
 
         <section className={styles.section} aria-labelledby="profile-stats-heading">
           <h2 className={styles.sectionTitle} id="profile-stats-heading">

@@ -10,14 +10,15 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { withErrorHandler } from "@/server/middleware";
+import { withErrorHandler, validateQuery } from "@/server/middleware";
 import { getPublicGifts, type PublicGiftPage } from "@/server/services/gift.service";
+import { exploreQuerySchema } from "@/types/schemas";
 import type { ApiResponse } from "@/types";
 
 export const GET = withErrorHandler(async (req: NextRequest) => {
-  const { searchParams } = req.nextUrl;
-  const cursor = searchParams.get("cursor") ?? undefined;
-  const limit = searchParams.has("limit") ? Math.min(Number(searchParams.get("limit")), 50) : 20;
+  const query = validateQuery(req.nextUrl.searchParams, exploreQuerySchema);
+  if (!query.success) return query.response;
+  const { cursor, limit } = query.data;
 
   const page = await getPublicGifts(cursor, limit);
 

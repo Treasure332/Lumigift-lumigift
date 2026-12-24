@@ -480,28 +480,16 @@ export async function findGiftsBySenderCursor(
   cursor?: string | null
 ): Promise<GiftPage> {
   const limit = options.limit ?? 20;
-  const params: unknown[] = [senderId];
-  const conditions: string[] = ["sender_id = $1", "deleted_at IS NULL"];
-
-  if (options.status) {
-    params.push(options.status);
-    conditions.push(`status = $${params.length}`);
-  }
-
-  if (cursor) {
-    const cursorDate = new Date(cursor);
-    params.push(cursorDate);
-    conditions.push(`created_at < $${params.length}`);
-  }
-
-  params.push(limit + 1);
-
+  // Null status/cursor disables that predicate, so the SQL text stays constant.
   const { rows } = await readPool.query<GiftDbRow>(
     `SELECT * FROM gifts
-      WHERE ${conditions.join(" AND ")}
+      WHERE sender_id = $1
+        AND deleted_at IS NULL
+        AND ($2::text IS NULL OR status = $2::text)
+        AND ($3::timestamptz IS NULL OR created_at < $3::timestamptz)
       ORDER BY created_at DESC, id DESC
-      LIMIT $${params.length}`,
-    params
+      LIMIT $4`,
+    [senderId, options.status || null, cursor ? new Date(cursor) : null, limit + 1]
   );
 
   const hasMore = rows.length > limit;
@@ -528,28 +516,25 @@ export async function findGiftsBySenderOffset(
   offset = 0
 ): Promise<{ gifts: Gift[]; total: number }> {
   const limit = options.limit ?? 20;
-  const params: unknown[] = [senderId];
-  const conditions: string[] = ["sender_id = $1", "deleted_at IS NULL"];
-
-  if (options.status) {
-    params.push(options.status);
-    conditions.push(`status = $${params.length}`);
-  }
-
-  const where = conditions.join(" AND ");
+  // Null status disables the filter, so the SQL text stays constant.
+  const status = options.status || null;
 
   const countResult = await readPool.query<{ count: string }>(
-    `SELECT COUNT(*) AS count FROM gifts WHERE ${where}`,
-    params
+    `SELECT COUNT(*) AS count FROM gifts
+      WHERE sender_id = $1
+        AND deleted_at IS NULL
+        AND ($2::text IS NULL OR status = $2::text)`,
+    [senderId, status]
   );
 
-  const pageParams = [...params, limit, offset];
   const { rows } = await readPool.query<GiftDbRow>(
     `SELECT * FROM gifts
-      WHERE ${where}
+      WHERE sender_id = $1
+        AND deleted_at IS NULL
+        AND ($2::text IS NULL OR status = $2::text)
       ORDER BY created_at DESC, id DESC
-      LIMIT $${pageParams.length - 1} OFFSET $${pageParams.length}`,
-    pageParams
+      LIMIT $3 OFFSET $4`,
+    [senderId, status, limit, offset]
   );
 
   return {

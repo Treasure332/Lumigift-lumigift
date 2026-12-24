@@ -55,9 +55,13 @@ export const ERROR_CODES = {
 
   // Infrastructure
   RATE_LIMIT_EXCEEDED: "RATE_LIMIT_EXCEEDED",
+  QUERY_TIMEOUT: "QUERY_TIMEOUT",
   INTERNAL_ERROR: "INTERNAL_ERROR",
   SERVICE_UNAVAILABLE: "SERVICE_UNAVAILABLE",
 } as const;
+
+/** Seconds clients should wait before retrying a QUERY_TIMEOUT (issue #704). */
+export const QUERY_TIMEOUT_RETRY_AFTER_SECONDS = 10;
 
 /** Seconds clients should wait before retrying a 503 caused by a DB outage/failover. */
 export const DB_UNAVAILABLE_RETRY_AFTER_SECONDS = 5;
@@ -115,6 +119,13 @@ const MESSAGE_TO_CODE: Array<{ match: RegExp; code: ErrorCode; status: number }>
   { match: /forbidden/i, code: "FORBIDDEN", status: 403 },
 ];
 
+function isStatementTimeout(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) return false;
+  const code = (err as { code?: unknown }).code;
+  if (code === "57014") return true;
+  return err instanceof Error && /canceling statement due to statement timeout/i.test(err.message);
+}
+
 export interface MappedError {
   code: ErrorCode;
   status: number;
@@ -167,6 +178,16 @@ export function mapError(err: unknown): MappedError {
       code: err.code,
       status: err.httpStatus,
       publicMessage: err.message,
+    };
+  }
+
+  // PostgreSQL query_canceled (57014) — raised when statement_timeout fires.
+  if (isStatementTimeout(err)) {
+    return {
+      code: ERROR_CODES.QUERY_TIMEOUT,
+      status: 503,
+      publicMessage: "The service is busy. Please retry shortly.",
+      retryAfterSeconds: QUERY_TIMEOUT_RETRY_AFTER_SECONDS,
     };
   }
 

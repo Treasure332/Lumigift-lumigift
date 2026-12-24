@@ -3,13 +3,179 @@ import { sendExpiryGraceReminder } from "@/lib/sms";
 import { serverConfig } from "@/server/config";
 import { gifts, updateGiftStatus, isGiftUnlocked } from "./gift.service";
 import { incrementFunnelCounter } from "@/lib/metrics";
+import { runTtlKeeper } from "./ttl-keeper.service";
 import { recordInAppNotification } from "./in-app-notification.service";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
+const MINUTE_MS = 60 * 1000;
 
 /** Default grace period (hours) applied when a gift's `grace_period_hours` is NULL. */
 const DEFAULT_GRACE_PERIOD_HOURS = 72;
+
+/**
+ * Retry backoff schedule (ms) for scheduler jobs, indexed by the number of
+ * consecutive failures already recorded for a gift. After the final entry the
+ * gift is moved to `scheduler_failed` and an alert is fired.
+ */
+export const SCHEDULER_RETRY_BACKOFF_MS: readonly number[] = [
+  1 * MINUTE_MS,
+  5 * MINUTE_MS,
+  15 * MINUTE_MS,
+  1 * HOUR_MS,
+  4 * HOUR_MS,
+];
+
+/** Number of consecutive failures after which a gift is dead-lettered. */
+export const MAX_SCHEDULER_FAILURES = SCHEDULER_RETRY_BACKOFF_MS.length;
+
+/** Terminal status for gifts that exhausted all scheduler retries. */
+export const SCHEDULER_FAILED_STATUS = "scheduler_failed";
+
+export type SchedulerJob = "unlock" | "expiry";
+
+/**
+ * Computes the delay before the next attempt for a gift that has just failed
+ * for the `failureCount`-th consecutive time (1-based).
+ */
+export function getRetryDelayMs(failureCount: number): number {
+  const index = Math.min(Math.max(failureCount, 1), SCHEDULER_RETRY_BACKOFF_MS.length) - 1;
+  return SCHEDULER_RETRY_BACKOFF_MS[index];
+}
+
+/**
+ * Fires an alert when a gift is dead-lettered. Overridable for tests.
+ */
+export type SchedulerAlertHandler = (payload: {
+  giftId: string;
+  job: SchedulerJob;
+  failureCount: number;
+  error: unknown;
+}) => void | Promise<void>;
+
+let alertHandler: SchedulerAlertHandler = (payload) => {
+  console.error("[scheduler] ALERT: gift moved to scheduler_failed", {
+    giftId: payload.giftId,
+    job: payload.job,
+    failureCount: payload.failureCount,
+    error: payload.error instanceof Error ? payload.error.message : payload.error,
+  });
+};
+
+/** Replace the alert handler (used by tests). Pass `undefined` to restore the default. */
+export function setSchedulerAlertHandler(handler?: SchedulerAlertHandler): void {
+  alertHandler = handler ?? ((payload) => {
+    console.error("[scheduler] ALERT: gift moved to scheduler_failed", {
+      giftId: payload.giftId,
+      job: payload.job,
+      failureCount: payload.failureCount,
+      error: payload.error instanceof Error ? payload.error.message : payload.error,
+    });
+  });
+}
+
+interface SchedulerErrorRow {
+  scheduler_retry_count: number | null;
+}
+
+/**
+ * Records a failed scheduler attempt for a gift. Increments the consecutive
+ * failure counter, schedules the next attempt using the backoff schedule, and
+ * after `MAX_SCHEDULER_FAILURES` consecutive failures moves the gift to
+ * `scheduler_failed` and fires an alert.
+ *
+ * @returns The new consecutive failure count.
+ */
+export async function recordSchedulerFailure(
+  giftId: string,
+  job: SchedulerJob,
+  err: unknown,
+  now: Date = new Date()
+): Promise<number> {
+  const message = err instanceof Error ? err.message : String(err);
+  const { rows } = await pool.query<SchedulerErrorRow>(
+    `UPDATE gifts
+     SET scheduler_retry_count = COALESCE(scheduler_retry_count, 0) + 1,
+         scheduler_last_error = $2,
+         scheduler_last_attempt_at = $3,
+         updated_at = NOW()
+     WHERE id = $1
+     RETURNING scheduler_retry_count`,
+    [giftId, message, now]
+  );
+  const failureCount = rows[0]?.scheduler_retry_count ?? 1;
+
+  if (failureCount >= MAX_SCHEDULER_FAILURES) {
+    await pool.query(
+      `UPDATE gifts
+       SET status = $2,
+           scheduler_next_attempt_at = NULL,
+           updated_at = NOW()
+       WHERE id = $1`,
+      [giftId, SCHEDULER_FAILED_STATUS]
+    );
+    await alertHandler({ giftId, job, failureCount, error: err });
+  } else {
+    const nextAttemptAt = new Date(now.getTime() + getRetryDelayMs(failureCount));
+    await pool.query(
+      `UPDATE gifts
+       SET scheduler_next_attempt_at = $2,
+           updated_at = NOW()
+       WHERE id = $1`,
+      [giftId, nextAttemptAt]
+    );
+  }
+
+  return failureCount;
+}
+
+/** Clears retry metadata after a gift is processed successfully. */
+export async function clearSchedulerFailures(giftId: string): Promise<void> {
+  await pool.query(
+    `UPDATE gifts
+     SET scheduler_retry_count = 0,
+         scheduler_next_attempt_at = NULL,
+         scheduler_last_error = NULL,
+         updated_at = NOW()
+     WHERE id = $1`,
+    [giftId]
+  );
+}
+
+/**
+ * Returns gifts that exhausted scheduler retries and are awaiting admin
+ * intervention. Used by the admin dashboard.
+ */
+export async function listSchedulerFailedGifts(): Promise<
+  Array<{
+    id: string;
+    status: string;
+    schedulerRetryCount: number;
+    schedulerLastError: string | null;
+    schedulerLastAttemptAt: Date | null;
+  }>
+> {
+  const { rows } = await pool.query<{
+    id: string;
+    status: string;
+    scheduler_retry_count: number | null;
+    scheduler_last_error: string | null;
+    scheduler_last_attempt_at: Date | null;
+  }>(
+    `SELECT id, status, scheduler_retry_count, scheduler_last_error, scheduler_last_attempt_at
+     FROM gifts
+     WHERE status = $1
+     ORDER BY scheduler_last_attempt_at DESC NULLS LAST`,
+    [SCHEDULER_FAILED_STATUS]
+  );
+  return rows.map((row) => ({
+    id: row.id,
+    status: row.status,
+    schedulerRetryCount: row.scheduler_retry_count ?? 0,
+    schedulerLastError: row.scheduler_last_error,
+    schedulerLastAttemptAt: row.scheduler_last_attempt_at,
+  }));
+}
 
 /**
  * Unlock scheduler — checks for gifts whose `unlockAt` has passed (inclusive: `now >= unlockAt`)
@@ -25,8 +191,14 @@ export async function processUnlocks(now: Date = new Date()): Promise<number> {
   let unlockedCount = 0;
   for (const gift of gifts.values()) {
     if (gift.status === "locked" && isGiftUnlocked(gift, now)) {
-      await updateGiftStatus(gift.id, "unlocked");
-      unlockedCount++;
+      try {
+        await updateGiftStatus(gift.id, "unlocked");
+        await clearSchedulerFailures(gift.id);
+        unlockedCount++;
+      } catch (err) {
+        console.error("[scheduler] failed to unlock gift", { giftId: gift.id, err });
+        await recordSchedulerFailure(gift.id, "unlock", err, now);
+      }
     }
   }
   return unlockedCount;
@@ -42,6 +214,8 @@ interface GiftRow {
   recipient_phone_hash: string | null;
   amount_usdc: string;
   grace_period_hours: number | null;
+  scheduler_retry_count: number | null;
+  scheduler_next_attempt_at: Date | null;
 }
 
 /**
@@ -82,9 +256,10 @@ export async function processExpiries(): Promise<void> {
        WHERE status = 'unlocked'
          AND unlock_at <= $1
          AND NOW() > unlock_at + (COALESCE(grace_period_hours, $2) * INTERVAL '1 hour')
+         AND (scheduler_next_attempt_at IS NULL OR scheduler_next_attempt_at <= $3)
        ORDER BY unlock_at ASC
        FOR UPDATE SKIP LOCKED`,
-      [cutoff, DEFAULT_GRACE_PERIOD_HOURS]
+      [cutoff, DEFAULT_GRACE_PERIOD_HOURS, now]
     );
 
     for (const gift of pending) {
@@ -110,13 +285,20 @@ export async function processExpiries(): Promise<void> {
         });
       } catch (err) {
         console.error("[scheduler] failed to start grace period", { giftId: gift.id, err });
+        await recordSchedulerFailure(gift.id, "expiry", err, now);
       }
     }
 
     // Phase 2: grace period elapsed — expire and refund
     const { rows: due } = await client.query<GiftRow>(
-      "SELECT id, status, unlock_at, contract_id, sender_stellar_key, recipient_phone, amount_usdc FROM gifts WHERE status = 'expired_pending_refund' AND refund_due_at <= $1 FOR UPDATE SKIP LOCKED",
-      [now]
+      `SELECT id, status, unlock_at, contract_id, sender_stellar_key, recipient_phone,
+              amount_usdc, scheduler_retry_count, scheduler_next_attempt_at
+       FROM gifts
+       WHERE status = 'expired_pending_refund'
+         AND refund_due_at <= $1
+         AND (scheduler_next_attempt_at IS NULL OR scheduler_next_attempt_at <= $2)
+       FOR UPDATE SKIP LOCKED`,
+      [now, now]
     );
 
     for (const gift of due) {
@@ -125,12 +307,21 @@ export async function processExpiries(): Promise<void> {
           "UPDATE gifts SET status = 'expired', updated_at = NOW() WHERE id = $1 AND status = 'expired_pending_refund'",
           [gift.id]
         );
+        await client.query(
+          `UPDATE gifts
+           SET scheduler_retry_count = 0,
+               scheduler_next_attempt_at = NULL,
+               scheduler_last_error = NULL
+           WHERE id = $1`,
+          [gift.id]
+        );
         console.log("[scheduler] expired gift after grace period", { giftId: gift.id });
 
         // Future: trigger escrow refund & sender SMS notification here
         // await refundEscrow(gift.contract_id, gift.sender_stellar_key);
       } catch (err) {
         console.error("[scheduler] failed to expire gift", { giftId: gift.id, err });
+        await recordSchedulerFailure(gift.id, "expiry", err, now);
       }
     }
 
@@ -165,4 +356,76 @@ export async function setGiftGracePeriod(giftId: string, graceDays: number): Pro
     [giftId, dueAt]
   );
   return (result.rowCount ?? 0) > 0;
+}
+
+/** Contracts whose TTL drops below this threshold without extension trigger an alert. */
+const TTL_ALERT_THRESHOLD_DAYS = 30;
+
+let ttlKeeperInFlight: Promise<TtlKeeperJobResult> | null = null;
+
+export interface TtlKeeperJobResult {
+  /** Number of contracts whose TTL was successfully extended. */
+  extended: number;
+  /** Number of contracts that could not be extended. */
+  failed: number;
+  /** Number of contracts still below the 30-day alert threshold. */
+  alerts: number;
+  /** True when a concurrent run was already in progress and this call was skipped. */
+  skipped: boolean;
+}
+
+/**
+ * TTL keeper job — extends the on-chain instance storage TTL for all `locked`
+ * gifts whose escrow contract expires within 60 days, and raises an alert for
+ * any contract whose TTL is below 30 days without being extended.
+ *
+ * Safe against concurrent runs: if a run is already in flight, the call
+ * resolves immediately with `skipped: true` instead of starting a second run.
+ *
+ * In production this is triggered daily via Vercel Cron.
+ *
+ * @returns Counts of extended, failed and alerted contracts.
+ */
+export async function runTtlKeeperJob(): Promise<TtlKeeperJobResult> {
+  if (ttlKeeperInFlight) {
+    console.warn("[scheduler] ttl keeper already running, skipping concurrent invocation");
+    return { extended: 0, failed: 0, alerts: 0, skipped: true };
+  }
+
+  const run = (async (): Promise<TtlKeeperJobResult> => {
+    try {
+      const result = await runTtlKeeper();
+      const alerts = result.alerts ?? 0;
+
+      console.log("[scheduler] ttl keeper complete", {
+        extended: result.extended,
+        failed: result.failed,
+        alerts,
+      });
+
+      if (alerts > 0) {
+        console.error("[scheduler] ALERT: escrow contract TTL below threshold without extension", {
+          thresholdDays: TTL_ALERT_THRESHOLD_DAYS,
+          alerts,
+        });
+      }
+
+      return {
+        extended: result.extended,
+        failed: result.failed,
+        alerts,
+        skipped: false,
+      };
+    } catch (err) {
+      console.error("[scheduler] ttl keeper job failed", err);
+      throw err;
+    }
+  })();
+
+  ttlKeeperInFlight = run;
+  try {
+    return await run;
+  } finally {
+    ttlKeeperInFlight = null;
+  }
 }

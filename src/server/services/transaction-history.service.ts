@@ -85,13 +85,8 @@ export async function getTransactionHistory(
   const limit = Math.min(MAX_LIMIT, Math.max(1, filters.limit ?? DEFAULT_LIMIT));
   const offset = (page - 1) * limit;
 
-  const params: (string | number)[] = [userId];
-  let statusClause = "";
-
-  if (filters.status) {
-    params.push(filters.status);
-    statusClause = `AND g.status = $${params.length}`;
-  }
+  // A null status disables the filter, so the SQL text stays constant.
+  const status = filters.status || null;
 
   const dataQuery = `
     SELECT
@@ -104,16 +99,16 @@ export async function getTransactionHistory(
     FROM gifts g
     LEFT JOIN payments p ON p.gift_id = g.id
     WHERE g.sender_id = $1
-    ${statusClause}
+      AND ($2::text IS NULL OR g.status = $2::text)
     ORDER BY g.created_at DESC
-    LIMIT ${limit} OFFSET ${offset}
+    LIMIT $3 OFFSET $4
   `;
 
   const countQuery = `
     SELECT COUNT(*) AS total
     FROM gifts g
     WHERE g.sender_id = $1
-    ${statusClause}
+      AND ($2::text IS NULL OR g.status = $2::text)
   `;
 
   const [dataResult, countResult] = await Promise.all([
@@ -124,8 +119,8 @@ export async function getTransactionHistory(
       stellarTxHash: string | null;
       status: string;
       createdAt: Date;
-    }>(dataQuery, params),
-    readPool.query<{ total: string }>(countQuery, params),
+    }>(dataQuery, [userId, status, limit, offset]),
+    readPool.query<{ total: string }>(countQuery, [userId, status]),
   ]);
 
   const total = parseInt(countResult.rows[0]?.total ?? "0", 10);
@@ -189,6 +184,8 @@ export async function getTransactionHistoryByCursor(
   }
 
   // Fetch one extra row to determine hasMore without a second COUNT query.
+  // Keyset predicate: rows strictly after the cursor position, ordered by
+  // created_at DESC, id DESC (id is the tie-breaker for equal timestamps).
   const dataQuery = `
     SELECT
       g.id           AS "giftId",
@@ -200,10 +197,10 @@ export async function getTransactionHistoryByCursor(
     FROM gifts g
     LEFT JOIN payments p ON p.gift_id = g.id
     WHERE g.sender_id = $1
-    ${statusClause}
-    ${cursorClause}
+      ${statusClause}
+      ${cursorClause}
     ORDER BY g.created_at DESC, g.id DESC
-    LIMIT ${limit + 1}
+    LIMIT $${params.length + 1}
   `;
 
   const result = await readPool.query<{
@@ -213,7 +210,7 @@ export async function getTransactionHistoryByCursor(
     stellarTxHash: string | null;
     status: string;
     createdAt: Date;
-  }>(dataQuery, params);
+  }>(dataQuery, [...params, limit + 1]);
 
   const hasMore = result.rows.length > limit;
   const rows = hasMore ? result.rows.slice(0, limit) : result.rows;

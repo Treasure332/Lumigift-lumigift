@@ -155,3 +155,26 @@ cd contracts && cargo test --locked double_claim
 - All CI and local test/build runs must use `--locked`.
 - Security vulnerabilities are audited via `cargo-audit` in CI.
 - For the full policy and exception procedure, see [docs/ops/cargo-lock-policy.md](../../docs/ops/cargo-lock-policy.md).
+
+---
+
+## Security Audit
+
+An independent third-party security audit of this contract was commissioned as part of
+launch readiness gate **C-1** (see issue #658) and must be completed before any
+real-money transactions are enabled.
+
+| Artifact | Link |
+| -------- | ---- |
+| Audit scope document | [docs/security/escrow-audit-scope.md](../../docs/security/escrow-audit-scope.md) |
+| Final audit report | [docs/security/escrow-audit-report.md](../../docs/security/escrow-audit-report.md) |
+| Launch readiness gate C-1 evidence | [docs/launch-readiness/gate-c1.md](../../docs/launch-readiness/gate-c1.md) |
+
+**Scope:** initialization, claim, cancel, refund, TTL extension, and the token allowlist.
+
+**Status:**
+
+- Auditor selected and engagement letter signed.
+- Audit report delivered; all **Critical** and **High** findings resolved.
+- A re-audit was performed for any finding that required a logic change.
+- Evidence recorded against launch readiness gate C-1.

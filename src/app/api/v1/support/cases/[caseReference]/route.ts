@@ -7,13 +7,20 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { withAuth, withErrorHandler, AppError, ERROR_CODES } from "@/server/middleware";
+import {
+  withAuth,
+  withErrorHandler,
+  AppError,
+  ERROR_CODES,
+  validateBody,
+} from "@/server/middleware";
 import {
   addSupportCaseMessage,
   getSupportCase,
   markSupportCaseRead,
   reassignSupportCase,
 } from "@/server/services/support.service";
+import { reassignSupportCaseSchema, supportMessageSchema } from "@/types/schemas";
 import type { ApiResponse, SupportCase } from "@/types";
 
 type Context = { params: Promise<{ caseReference: string }> };
@@ -42,13 +49,10 @@ export const GET = withErrorHandler(
 export const POST = withErrorHandler(
   withAuth(async (req: NextRequest, context?: unknown) => {
     const supportCase = await getOwnedCase(context);
-    const payload = await req.json().catch(() => null);
+    const parsed = await validateBody(req, supportMessageSchema);
+    if (!parsed.success) return parsed.response;
 
-    if (!payload || typeof payload.body !== "string" || !payload.body.trim()) {
-      throw new AppError(ERROR_CODES.VALIDATION_ERROR, "body is required", 400);
-    }
-
-    const updated = addSupportCaseMessage(supportCase.caseReference, "user", payload.body.trim());
+    const updated = addSupportCaseMessage(supportCase.caseReference, "user", parsed.data.body);
     return NextResponse.json<ApiResponse<SupportCase>>(
       { success: true, data: updated! },
       { status: 201 }
@@ -66,17 +70,14 @@ export const PATCH = withErrorHandler(
     }
 
     const { caseReference } = await (context as Context).params;
-    const payload = await req.json().catch(() => null);
-
-    if (!payload || typeof payload.agentId !== "string" || !payload.agentId.trim()) {
-      throw new AppError(ERROR_CODES.VALIDATION_ERROR, "agentId is required", 400);
-    }
+    const parsed = await validateBody(req, reassignSupportCaseSchema);
+    if (!parsed.success) return parsed.response;
 
     if (!getSupportCase(caseReference)) {
       throw new AppError(ERROR_CODES.NOT_FOUND, "Support case not found", 404);
     }
 
-    const updated = reassignSupportCase(caseReference, payload.agentId.trim());
+    const updated = reassignSupportCase(caseReference, parsed.data.agentId);
     return NextResponse.json<ApiResponse<SupportCase>>({ success: true, data: updated! });
   })
 );

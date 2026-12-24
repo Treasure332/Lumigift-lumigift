@@ -1,16 +1,16 @@
 import { randomUUID } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
-import { z } from "zod";
 import pool from "@/lib/db";
 import { authOptions } from "@/lib/auth";
-import { withErrorHandler, withCsrf, rateLimit } from "@/server/middleware";
+import { withErrorHandler, withCsrf, rateLimit, validateBody } from "@/server/middleware";
 import { requestUserDataExport, type DataExport } from "@/server/services/privacy.service";
 import { sendNotification, NotificationChannel } from "@/server/services/notification.service";
 import { buildZip } from "@/lib/zip";
 import { getRedisClient } from "@/lib/redis";
 import { AppError } from "@/server/errors";
 import { serverConfig } from "@/server/config";
+import { confirmOtpSchema } from "@/types/schemas";
 import type { ApiResponse } from "@/types";
 
 // Exports are expensive and contain everything we hold — 1 export per user per 24 hours.
@@ -34,10 +34,6 @@ function generateJobId(): string {
 function jobKey(userId: string, jobId: string): string {
   return `data-export:${userId}:${jobId}`;
 }
-
-const exportSchema = z.object({
-  confirmOtp: z.string().regex(/^\d{6}$/, "Enter the 6-digit confirmation code"),
-});
 
 /**
  * POST /api/v1/users/me/data-export — subject access request.
@@ -65,22 +61,8 @@ export const POST = withErrorHandler(
       );
     }
 
-    let body: unknown;
-    try {
-      body = await req.json();
-    } catch {
-      return NextResponse.json<ApiResponse<never>>(
-        { success: false, error: "Invalid JSON body", code: "VALIDATION_ERROR" },
-        { status: 400 }
-      );
-    }
-    const parsed = exportSchema.safeParse(body);
-    if (!parsed.success) {
-      return NextResponse.json<ApiResponse<never>>(
-        { success: false, error: parsed.error.issues[0].message, code: "VALIDATION_ERROR" },
-        { status: 400 }
-      );
-    }
+    const parsed = await validateBody(req, confirmOtpSchema);
+    if (!parsed.success) return parsed.response;
 
     if (!rateLimit(`privacy:export:${user.id}`, EXPORT_LIMIT, EXPORT_WINDOW_MS)) {
       return NextResponse.json<ApiResponse<never>>(
