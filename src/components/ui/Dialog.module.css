@@ -51,7 +51,7 @@
   font-size: var(--text-xl);
   font-weight: var(--font-bold);
   color: var(--color-text-primary);
-  margin-bottom: var(--space-4);
+  margin-block-end: var(--space-4);
 }
 
 /* ─── Mobile ──────────────────────────────────────────────────────────────── */

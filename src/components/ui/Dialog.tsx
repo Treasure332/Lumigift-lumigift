@@ -22,7 +22,7 @@ const FOCUSABLE_SELECTORS = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(", ");
 
-interface DialogProps {
+export interface DialogProps {
   open: boolean;
   onClose: () => void;
   /** Element that triggered the dialog — focus returns here on close */
@@ -31,34 +31,64 @@ interface DialogProps {
   children: ReactNode;
   /** id for aria-labelledby — auto-generated from title if omitted */
   labelId?: string;
+  /** Disables all interactive content inside the dialog (e.g. while submitting) */
+  disabled?: boolean;
+  /** Shows a loading indicator and marks the dialog as busy */
+  loading?: boolean;
+  /** Error message announced to assistive technology */
+  error?: string;
 }
 
-export function Dialog({ open, onClose, triggerRef, title, children, labelId }: DialogProps) {
+export function Dialog({
+  open,
+  onClose,
+  triggerRef,
+  title,
+  children,
+  labelId,
+  disabled = false,
+  loading = false,
+  error,
+}: DialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const titleId = labelId ?? `dialog-title-${title.toLowerCase().replace(/\s+/g, "-")}`;
+
+  // Capture the element that had focus before the dialog opened so it can be
+  // restored on close even if the dialog unmounts before the effect cleanup.
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
 
   // Lock scroll and trap focus when open
   useEffect(() => {
     if (!open) return;
 
-    const previouslyFocused = (document.activeElement as HTMLElement) ?? null;
+    previouslyFocusedRef.current = (document.activeElement as HTMLElement) ?? null;
 
     // Move focus into the dialog on next tick so the element is painted
     const frameId = requestAnimationFrame(() => {
       if (!dialogRef.current) return;
       const firstFocusable = dialogRef.current.querySelector<HTMLElement>(FOCUSABLE_SELECTORS);
-      firstFocusable?.focus();
+      if (firstFocusable) {
+        firstFocusable.focus();
+      } else {
+        // Fall back to focusing the dialog container itself so focus is not lost
+        dialogRef.current.focus();
+      }
     });
 
     // Prevent background scroll
+    const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
 
     return () => {
       cancelAnimationFrame(frameId);
-      document.body.style.overflow = "";
+      document.body.style.overflow = previousOverflow;
       // Return focus to trigger or wherever focus was before
-      const returnTarget = (triggerRef?.current as HTMLElement | null) ?? previouslyFocused;
-      returnTarget?.focus();
+      const returnTarget =
+        (triggerRef?.current as HTMLElement | null) ?? previouslyFocusedRef.current;
+      if (returnTarget && document.contains(returnTarget)) {
+        returnTarget.focus();
+      }
+      previouslyFocusedRef.current = null;
     };
   }, [open, triggerRef]);
 
@@ -77,20 +107,26 @@ export function Dialog({ open, onClose, triggerRef, title, children, labelId }: 
         dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTORS)
       ).filter((el) => !el.closest("[aria-hidden='true']"));
 
-      if (focusable.length === 0) return;
+      if (focusable.length === 0) {
+        // Nothing focusable inside: keep focus on the dialog container
+        e.preventDefault();
+        dialogRef.current.focus();
+        return;
+      }
 
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
 
       if (e.shiftKey) {
-        // Shift+Tab: if we're on the first element, wrap to last
-        if (document.activeElement === first) {
+        // Shift+Tab: if we're on the first element (or outside the dialog), wrap to last
+        if (active === first || !dialogRef.current.contains(active)) {
           e.preventDefault();
           last.focus();
         }
       } else {
-        // Tab: if we're on the last element, wrap to first
-        if (document.activeElement === last) {
+        // Tab: if we're on the last element (or outside the dialog), wrap to first
+        if (active === last || !dialogRef.current.contains(active)) {
           e.preventDefault();
           first.focus();
         }
@@ -109,6 +145,15 @@ export function Dialog({ open, onClose, triggerRef, title, children, labelId }: 
     [onClose]
   );
 
+  // If focus somehow escapes the dialog while open, pull it back in
+  const handleBlur = useCallback((e: React.FocusEvent<HTMLDivElement>) => {
+    const next = e.relatedTarget as HTMLElement | null;
+    if (next && dialogRef.current && !dialogRef.current.contains(next)) {
+      const firstFocusable = dialogRef.current.querySelector<HTMLElement>(FOCUSABLE_SELECTORS);
+      (firstFocusable ?? dialogRef.current).focus();
+    }
+  }, []);
+
   if (!open) return null;
 
   // Render into a portal so z-index / stacking context is predictable
@@ -124,15 +169,35 @@ export function Dialog({ open, onClose, triggerRef, title, children, labelId }: 
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
+        aria-busy={loading || undefined}
+        aria-disabled={disabled || undefined}
         className={styles.dialog}
         onKeyDown={handleKeyDown}
+        onBlur={handleBlur}
         // dialogs need a tabIndex so they can receive focus themselves
         tabIndex={-1}
       >
         <h2 id={titleId} className={styles.title}>
           {title}
         </h2>
-        {children}
+        {loading && (
+          <p role="status" className={styles.status}>
+            Loading…
+          </p>
+        )}
+        {error && (
+          <p role="alert" className={styles.error}>
+            {error}
+          </p>
+        )}
+        <div
+          className={styles.content}
+          // Prevent interaction with content while disabled or loading
+          aria-hidden={disabled || loading ? "true" : undefined}
+          style={disabled || loading ? { pointerEvents: "none", opacity: 0.6 } : undefined}
+        >
+          {children}
+        </div>
       </div>
     </div>,
     document.body

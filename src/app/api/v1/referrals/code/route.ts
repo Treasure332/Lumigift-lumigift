@@ -11,7 +11,12 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { withErrorHandler } from "@/server/middleware";
 import { setPrivateNoStore } from "@/lib/cache";
-import { getOrCreateReferralCode, getAvailableCredit } from "@/server/services/referral.service";
+import {
+  getOrCreateReferralCode,
+  getAvailableCredit,
+  getRewardAmountNgn,
+  isReferralEnabled,
+} from "@/server/services/referral.service";
 import type { ApiResponse } from "@/types";
 
 export const GET = withErrorHandler(async (_req: NextRequest) => {
@@ -21,6 +26,13 @@ export const GET = withErrorHandler(async (_req: NextRequest) => {
     return NextResponse.json<ApiResponse<never>>(
       { success: false, error: "Unauthorized", code: "UNAUTHORIZED" },
       { status: 401 }
+    );
+  }
+
+  if (!isReferralEnabled()) {
+    return NextResponse.json<ApiResponse<never>>(
+      { success: false, error: "Referral programme is not available", code: "NOT_FOUND" },
+      { status: 404 }
     );
   }
 
@@ -35,7 +47,7 @@ export const GET = withErrorHandler(async (_req: NextRequest) => {
       data: {
         referralCode,
         availableCreditNgn: availableCredit,
-        bonusNgn: 500,
+        bonusNgn: getRewardAmountNgn(),
       },
     })
   );

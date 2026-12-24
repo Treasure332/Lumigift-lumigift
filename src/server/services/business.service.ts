@@ -289,6 +289,14 @@ export function parseRecipientsCsv(csv: string): { items: BulkGiftItem[]; errors
       return;
     }
     const { recipientName, recipientPhone, amountNgn, unlockAt, message } = parsed.data;
+    const businessMax = serverConfig.businessGiftLimits.maxAmountNgn;
+    if (amountNgn > businessMax) {
+      errors.push({
+        row: idx + 2,
+        error: `Maximum business gift amount is NGN ${businessMax.toLocaleString("en-NG")}`,
+      });
+      return;
+    }
     items.push({ recipientName, recipientPhone, amountNgn, unlockAt, message });
   });
 
@@ -429,6 +437,39 @@ export async function getBulkGiftOrder(userId: string, id: string): Promise<Bulk
     items: row.items,
     status: row.status,
     createdAt: row.created_at,
+  };
+}
+
+export interface CampaignSummary {
+  id: string;
+  paymentReference: string;
+  status: string;
+  recipientCount: number;
+  totalNgn: number;
+  /** NGN of gifts funded and initialised. Per-gift state is not recorded yet, so this is all-or-nothing per order. */
+  totalDisbursedNgn: number;
+  /** Gifts not yet funded. */
+  pendingGifts: number;
+  /** Not derivable until per-gift delivery and claim state is persisted; null until then. */
+  deliveryRate: number | null;
+  claimRate: number | null;
+  createdAt: Date;
+}
+
+/** Builds the campaign dashboard summary for a bulk-gift order. */
+export function summarizeCampaign(order: BulkGiftOrder): CampaignSummary {
+  const paid = order.status === "paid";
+  return {
+    id: order.id,
+    paymentReference: order.paymentReference,
+    status: order.status,
+    recipientCount: order.items.length,
+    totalNgn: order.totalNgn,
+    totalDisbursedNgn: paid ? order.totalNgn : 0,
+    pendingGifts: paid ? 0 : order.items.length,
+    deliveryRate: null,
+    claimRate: null,
+    createdAt: order.createdAt,
   };
 }
 

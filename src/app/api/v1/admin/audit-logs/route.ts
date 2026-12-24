@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { queryAuditLogs, AuditEventType } from "@/server/services/audit.service";
+import {
+  queryAuditLogs,
+  createAuditLog,
+  AuditEventType,
+} from "@/server/services/audit.service";
 import { withErrorHandler } from "@/server/middleware";
 import { requireAdmin } from "@/server/middleware/admin";
 import { parseAuditLogQuery } from "./query";
@@ -33,9 +37,21 @@ export const GET = withErrorHandler(async (req: NextRequest) => {
   if (auth instanceof NextResponse) return auth;
 
   const parsed = parseAuditLogQuery(req.nextUrl.searchParams);
-  if ("error" in parsed) return invalidQuery(parsed.error);
+  if ("error" in parsed) {
+    return invalidQuery(parsed.error);
+  }
 
   const result = await queryAuditLogs(parsed.query);
+
+  await createAuditLog({
+    actor: auth.userId,
+    action: "view_audit_logs",
+    resourceType: "audit_log",
+    resourceId: "query",
+    metadata: {
+      filters: parsed.query as unknown as Record<string, unknown>,
+    },
+  });
 
   return NextResponse.json<ApiResponse<AuditLogQueryResponse>>({
     success: true,

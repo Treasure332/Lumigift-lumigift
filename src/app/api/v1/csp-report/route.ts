@@ -6,7 +6,7 @@
  * `report-uri` or `report-to` directive is set in the CSP header.
  *
  * Security design:
- *  - Rate-limited per IP (60 reports / minute) to prevent denial-of-service abuse.
+ *  - Rate-limited per IP (10 reports / minute) to prevent log flooding.
  *  - Body size capped at 16 KB — reports are tiny; large payloads are rejected.
  *  - Reports are stored in `csp_violation_reports` and forwarded to Sentry.
  *  - No auth required — browsers send reports without credentials.
@@ -28,9 +28,13 @@ import { rateLimit } from "@/server/middleware";
 /** Maximum accepted body size in bytes (16 KB). */
 const MAX_BODY_BYTES = 16_384;
 
-/** Rate limit: at most 60 reports per IP per minute. */
-const RATE_LIMIT = 60;
+/** Rate limit: at most 10 reports per IP per minute. */
+const RATE_LIMIT = 10;
 const RATE_LIMIT_WINDOW_MS = 60_000;
+
+/** Alert when more than this many distinct blocked URIs are seen in the window (potential XSS probe). */
+const SPIKE_UNIQUE_URI_THRESHOLD = 10;
+const SPIKE_WINDOW_HOURS = 1;
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -208,7 +212,33 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     });
   }
 
-  // ── 6. Forward to Sentry ────────────────────────────────────────────────────
+  // ── 6. Spike detection (potential XSS probe) ────────────────────────────────
+  try {
+    const { rows } = await pool.query<{ unique_uris: string }>(
+      `SELECT COUNT(DISTINCT blocked_uri) AS unique_uris
+         FROM csp_violation_reports
+        WHERE reported_at > NOW() - ($1::int * INTERVAL '1 hour')`,
+      [SPIKE_WINDOW_HOURS]
+    );
+    const uniqueUris = Number(rows[0]?.unique_uris ?? 0);
+    if (uniqueUris > SPIKE_UNIQUE_URI_THRESHOLD) {
+      Sentry.captureMessage(
+        `CSP violation spike: ${uniqueUris} unique blocked URIs in ${SPIKE_WINDOW_HOURS}h`,
+        {
+          level: "error",
+          fingerprint: ["csp-violation-spike"],
+          tags: { component: "csp-report", alert: "csp-violation-spike" },
+          extra: { uniqueUris, threshold: SPIKE_UNIQUE_URI_THRESHOLD, windowHours: SPIKE_WINDOW_HOURS },
+        }
+      );
+    }
+  } catch (spikeErr) {
+    Sentry.captureException(spikeErr, {
+      tags: { component: "csp-report", phase: "spike-check" },
+    });
+  }
+
+  // ── 7. Forward to Sentry ────────────────────────────────────────────────────
   Sentry.captureEvent({
     message: `CSP violation: ${String(report.effective_directive ?? report.violated_directive ?? "unknown")}`,
     level: "warning",

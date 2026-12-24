@@ -1,0 +1,9 @@
+/* Mirrors the claim form column (.form on /claim: max-width 420px). */
+.wrapper {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  max-width: 420px;
+  /* Same footprint as the phone form: subtitle, input, button. */
+  min-height: 220px;
+}

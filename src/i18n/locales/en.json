@@ -6,7 +6,8 @@
     "home_label": "Lumigift home",
     "main_navigation": "Main navigation",
     "language_selector": "Language",
-    "select_language": "Select language"
+    "select_language": "Select language",
+    "pending_claims": "{count} pending gifts to claim"
   },
   "home": {
     "badge": "Powered by Stellar & USDC",

@@ -18,8 +18,9 @@
  * Issue #151 — Multi-currency pricing display.
  */
 import { NextRequest } from "next/server";
-import { withAuth, withErrorHandler, AppError, ERROR_CODES } from "@/server/middleware";
+import { withAuth, withErrorHandler, validateQuery } from "@/server/middleware";
 import { getExchangeRate } from "@/server/services/exchange-rate.service";
+import { exchangeRateQuoteQuerySchema } from "@/types/schemas";
 import { cachedJsonResponse } from "@/lib/cache";
 
 /** Quote response shape. */
@@ -37,17 +38,9 @@ const QUOTE_TTL_SEC = 60;
 
 export const GET = withErrorHandler(
   withAuth(async (req: NextRequest) => {
-    const { searchParams } = req.nextUrl;
-
-    const rawAmount = searchParams.get("amountNgn");
-    if (!rawAmount) {
-      throw new AppError(ERROR_CODES.VALIDATION_ERROR, "amountNgn is required", 400);
-    }
-
-    const amountNgn = parseFloat(rawAmount);
-    if (!isFinite(amountNgn) || amountNgn <= 0) {
-      throw new AppError(ERROR_CODES.VALIDATION_ERROR, "amountNgn must be a positive number", 400);
-    }
+    const query = validateQuery(req.nextUrl.searchParams, exchangeRateQuoteQuerySchema);
+    if (!query.success) return query.response;
+    const { amountNgn } = query.data;
 
     // Redis server-side cache keyed by amount — avoids redundant rate fetches + DB calls
     return cachedJsonResponse<ExchangeRateQuote>(

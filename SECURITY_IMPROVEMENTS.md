@@ -6,17 +6,21 @@ This document summarizes the security improvements implemented to address issues
 
 ### Implementation
 
-- **HSTS Header**: Added `Strict-Transport-Security: max-age=31536000; includeSubDomains` to `next.config.mjs`
-- **Existing Headers**: Verified the following headers are already configured:
+- **HSTS Header**: Added `Strict-Transport-Security: max-age=63072000; includeSubDomains; preload` to `next.config.mjs`
+- **Security Headers**: Configured globally in `next.config.mjs` and applied by both edge entrypoints:
   - `X-Frame-Options: DENY`
   - `X-Content-Type-Options: nosniff`
+  - `X-XSS-Protection: 0`
   - `Referrer-Policy: strict-origin-when-cross-origin`
   - `Permissions-Policy: camera=(), microphone=(), geolocation=()`
-- **CSP**: Content-Security-Policy with nonce-based script execution is already implemented in `src/middleware.ts`
+- **CSP**: Content-Security-Policy with nonce-based script execution is implemented in `src/proxy.ts`
 
 ### Files Modified
 
 - `next.config.mjs`
+- `src/lib/security-headers.ts`
+- `src/middleware.ts` and `src/proxy.ts`
+- `e2e/clickjacking.spec.ts`
 
 ### Verification
 

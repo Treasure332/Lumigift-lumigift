@@ -69,6 +69,16 @@ const envSchema = z.object({
   NEXTAUTH_ROTATION_GRACE_HOURS: z.coerce.number().int().positive().default(24),
   CSRF_SECRET: secretField(32, "CSRF_SECRET"),
 
+  // Two-factor authentication (issue #635): 32-byte key (64 hex chars or base64)
+  // that encrypts TOTP secrets at rest. Optional so deployments that do not use
+  // 2FA need no key; enrollment/verification fail closed when it is unset.
+  TOTP_ENCRYPTION_KEY: z
+    .string()
+    .regex(/^([0-9a-fA-F]{64}|[A-Za-z0-9+/]{43}=?)?$/, {
+      message: "TOTP_ENCRYPTION_KEY must be 32 bytes (64 hex characters or base64)",
+    })
+    .optional(),
+
   // Database
   // DATABASE_URL is optional when DATABASE_SECRET_ARN is provided (credentials
   // are fetched at runtime from AWS Secrets Manager — see issue #556).
@@ -131,6 +141,7 @@ const envSchema = z.object({
   DB_POOL_MAX: z.coerce.number().int().positive().default(10),
   DB_IDLE_TIMEOUT_MS: z.coerce.number().int().positive().default(10000),
   DB_CONNECTION_TIMEOUT_MS: z.coerce.number().int().positive().default(5000),
+  DATABASE_STATEMENT_TIMEOUT_MS: z.coerce.number().int().positive().default(5000),
 
   // Stellar
   STELLAR_NETWORK: z.enum(["testnet", "mainnet"]).default("testnet"),
@@ -262,10 +273,22 @@ const envSchema = z.object({
       { message: "REDIS_URL contains an insecure placeholder" }
     ),
 
+  // Exchange Rate
+  // Maximum age (in seconds) of a cached NGN/USDC rate that may still be
+  // served as a stale fallback when the live rate feed is unavailable.
+  EXCHANGE_RATE_MAX_STALE_SECONDS: z.coerce.number().int().positive().default(1800),
+
   // Gift Limits
   GIFT_MIN_AMOUNT_NGN: z.coerce.number().int().positive().default(500),
   GIFT_MAX_AMOUNT_NGN: z.coerce.number().int().positive().default(500000),
   GIFT_DAILY_LIMIT_NGN: z.coerce.number().int().positive().default(1000000),
+
+  // Per-recipient cap for business/bulk gifts (documented in .env.example)
+  BUSINESS_MAX_GIFT_AMOUNT_NGN: z.coerce.number().int().positive().default(10000000),
+  // AML regulatory caps on a single gift (issue #647). Enforced at the API
+  // layer in addition to the smart contract; configurable per environment.
+  MAX_GIFT_AMOUNT_USDC: z.coerce.number().positive().default(10000),
+  MAX_GIFT_AMOUNT_NGN: z.coerce.number().int().positive().default(5000000),
 
   // Days an expired gift remains claimable before the escrow refund is processed
   GIFT_EXPIRY_GRACE_PERIOD_DAYS: z.coerce.number().int().nonnegative().default(7),

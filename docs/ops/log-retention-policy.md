@@ -1,7 +1,9 @@
 # Log Retention Policy
 
-> **Issue #102** — Add centralized structured log retention policy  
-> Acceptance criteria: PII and credentials are redacted; retention meets policy.
+> **Issue #102 / #709** — Add centralized structured log retention policy and structured
+> log shipping to the observability platform.  
+> Acceptance criteria: PII and credentials are redacted; retention meets policy;
+> log shipping verified end-to-end.
 
 ---
 
@@ -65,9 +67,36 @@ the literal string `[REDACTED]`.
 | `phone`              | User phone number                 |
 | `recipientPhone`     | Recipient phone number            |
 | `recipientPhoneHash` | Hashed phone (still PII-adjacent) |
+| `email`              | User email address                |
+| `recipientEmail`     | Recipient email address           |
 | `*.phone`            | Nested phone fields               |
 | `*.recipientPhone`   | Nested recipient phone fields     |
+| `*.email`            | Nested email fields               |
+| `*.recipientEmail`   | Nested recipient email fields     |
 | `req.headers.cookie` | Session cookie                    |
+| `req.headers.authorization` | Bearer / JWT token         |
+| `*.jwt`              | JWT token fields                  |
+| `*.accessToken`      | Access tokens                     |
+| `*.refreshToken`     | Refresh tokens                    |
+| `*.idToken`          | ID tokens                         |
+======= REPLACE
+
+<<<<<<< SEARCH
+| Log type           | Retention    | Provider setting                                           |
+| ------------------ | ------------ | ---------------------------------------------------------- |
+| Application logs   | **30 days**  | CloudWatch log group (Terraform-managed)                   |
+| Audit logs         | **1 year**   | CloudWatch log group (Terraform-managed) — compliance      |
+| Access logs        | **90 days**  | CloudWatch log group (Terraform-managed)                   |
+| Security/auth logs | **90 days**  | Separate Betterstack source, filter `service = "auth"`     |
+| Error logs         | **30 days**  | Included in application logs; export P0 incidents to S3    |
+=======
+| Log type           | Retention    | Provider setting                                           |
+| ------------------ | ------------ | ---------------------------------------------------------- |
+| Application logs   | **30 days**  | CloudWatch log group (Terraform-managed)                   |
+| Audit logs         | **2 years**  | CloudWatch log group (Terraform-managed) — compliance      |
+| Access logs        | **90 days**  | CloudWatch log group (Terraform-managed)                   |
+| Security/auth logs | **2 years**  | Separate Betterstack/Datadog source, filter `service = "auth"` |
+| Error logs         | **30 days**  | Included in application logs; export P0 incidents to S3    |
 
 ### Credentials & Secrets
 
@@ -112,7 +141,7 @@ value:
 | Log group                    | `retention_in_days` | Rationale                          |
 | ---------------------------- | ------------------- | ---------------------------------- |
 | `/lumigift/prod/app`         | `30`                | Application logs                   |
-| `/lumigift/prod/audit`       | `365`               | Compliance requirement (1 year)    |
+| `/lumigift/prod/audit`       | `730`               | Compliance requirement (2 years)   |
 | `/lumigift/prod/access`      | `90`                | Access logs                        |
 
 Retention **must not** be changed manually in the AWS console — any console change will
@@ -122,20 +151,20 @@ open a PR against the Terraform configuration and follow the normal review proce
 ### Audit Log Table Pruning
 
 The `audit_logs` PostgreSQL table (see [Audit Logs](#audit-logs-database) below) must be
-retained for the same **1-year** period as the CloudWatch audit log group. The scheduled
-pruning job must therefore delete rows older than **365 days** (not 90 days), keeping the
+retained for the same **2-year** period as the CloudWatch audit log group. The scheduled
+pruning job must therefore delete rows older than **730 days** (not 90 days), keeping the
 database and CloudWatch retention windows aligned:
 
 ```sql
 -- Run monthly (or add to a migration):
-DELETE FROM audit_logs WHERE created_at < NOW() - INTERVAL '365 days';
+DELETE FROM audit_logs WHERE created_at < NOW() - INTERVAL '730 days';
 ```
 
 ---
 
 ## Log Sources
 
-### Application Logs (pino → stdout → Logtail)
+### Application Logs (pino → stdout → Logtail / Datadog / Loki)
 
 Shipped via the Logtail pino transport or HTTP ingestion:
 
@@ -148,19 +177,75 @@ LOG_LEVEL=info
 In production (Vercel), stdout is automatically captured. Configure the Betterstack
 **Vercel integration** or set the above env vars to enable HTTP shipping.
 
+#### Vercel Log Drain → Datadog / Loki / CloudWatch
+
+For launch readiness (gate M-5) the primary pipeline is a **Vercel log drain** that
+forwards the structured JSON stdout stream to the observability platform. Pick **one**
+destination per environment and configure it in the Vercel dashboard
+(Project → Settings → Log Drains) or via Terraform:
+
+| Destination | Drain endpoint / format | Notes |
+| ----------- | ----------------------- | ----- |
+| **Datadog** | `https://http-intake.logs.datadoghq.com/api/v2/logs` (JSON, `dd-api-key` header) | Recommended; supports 30-day app / 2-year audit indexes |
+| **Loki** (Grafana Cloud) | `https://logs-prod-<region>.grafana.net/loki/api/v1/push` (JSON, basic auth) | Set `X-Scope-OrgID`; retention via Grafana Cloud plan |
+| **CloudWatch** | Vercel CloudWatch drain (IAM role) → `/lumigift/prod/app` | Retention enforced by Terraform `retention_in_days` |
+
+Required environment variables for the drain (set in Vercel → Settings → Environment
+Variables, production scope only):
+
+```
+LOG_DRAIN_PROVIDER=datadog        # datadog | loki | cloudwatch
+LOG_DRAIN_ENDPOINT=<provider-url>
+LOG_DRAIN_TOKEN=<api-key-or-basic-auth>
+LOG_LEVEL=info
+```
+
+Routing rules:
+
+- All logs (`level >= info`) → application index/log group (**30 days**).
+- Logs with `service = "auth"` or `audit = true` → security/audit index/log group
+  (**2 years**). Configure this as a provider-side filter/route on the drain so the
+  retention window is applied at ingestion.
+
+#### Verifying Log Shipping (≤ 60 seconds)
+
+After configuring or changing the drain, verify end-to-end delivery:
+
+1. Emit a uniquely tagged test log line from production (or a preview deployment wired
+   to the same drain):
+
+   ```bash
+   curl -s https://<prod-host>/api/v1/health -H "x-log-test: verify-$(date +%s)"
+   ```
+
+   or, from a one-off script using the shared logger:
+
+   ```ts
+   logger.info({ verifyId: `verify-${Date.now()}` }, 'log shipping verification');
+   ```
+
+2. Note the `verifyId` / timestamp.
+3. Query the destination (Datadog Logs Explorer, Grafana Loki `{app="lumigift"}`, or
+   CloudWatch Logs Insights for `/lumigift/prod/app`) for the `verifyId`.
+4. **Pass criteria:** the entry appears in the destination within **60 seconds** of
+   emission, with `phone`, `email`, and JWT fields shown as `[REDACTED]`.
+5. Record the verification date and result in the launch-readiness checklist. If the
+   entry does not appear within 60 seconds, check the drain status in Vercel, the
+   provider API key/token, and the provider ingestion lag before escalating.
+
 ### Audit Logs (database)
 
 High-value operations (payment, claim, cancel, role change) are written to the
 `audit_logs` PostgreSQL table by `src/server/services/audit.service.ts`. These are
 queried via `GET /api/v1/admin/audit-logs` (admin-only).
 
-Retention: the `audit_logs` table is pruned by a scheduled job after **365 days (1 year)**,
+Retention: the `audit_logs` table is pruned by a scheduled job after **730 days (2 years)**,
 matching the CloudWatch audit log group retention required for compliance (see
 [Audit Log Table Pruning](#audit-log-table-pruning) above):
 
 ```sql
 -- Run monthly (or add to a migration):
-DELETE FROM audit_logs WHERE created_at < NOW() - INTERVAL '365 days';
+DELETE FROM audit_logs WHERE created_at < NOW() - INTERVAL '730 days';
 ```
 
 ### Vercel Function Logs

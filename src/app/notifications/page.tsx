@@ -17,6 +17,7 @@
  */
 
 import { useState, useEffect, useCallback } from "react";
+import { NotificationListSkeleton } from "@/components/notifications/NotificationListSkeleton";
 import styles from "./page.module.css";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -57,35 +58,18 @@ function formatDate(iso: string): string {
   }
 }
 
-const TYPE_CONFIG: Record<string, { label: string; icon: string }> = {
-  gift_funded: { label: "Gift funded", icon: "💰" },
-  gift_claimed: { label: "Gift claimed", icon: "🎁" },
-  gift_reaction: { label: "Gift reaction", icon: "💬" },
-  occasion_reminder: { label: "Occasion reminder", icon: "📅" },
-  gift_received: { label: "Gift received", icon: "🎁" },
-  gift_unlocked: { label: "Gift unlocked", icon: "🔓" },
-  payment_confirmed: { label: "Payment confirmed", icon: "💳" },
-  wish_fulfilled: { label: "Wish fulfilled", icon: "✨" },
-  otp: { label: "Security", icon: "🔐" },
-  system: { label: "System", icon: "🔔" },
+const TYPE_LABELS: Record<string, string> = {
+  gift_received: "Gift received",
+  gift_unlocked: "Gift unlocked",
+  gift_claimed: "Gift claimed",
+  gift_expiry_warning: "Expiring soon",
+  payment_confirmed: "Payment confirmed",
+  otp: "Security",
+  system: "System",
 };
 
 function getTypeConfig(type: string): { label: string; icon: string } {
   return TYPE_CONFIG[type] ?? { label: type, icon: "🔔" };
-}
-
-// ─── Skeleton ─────────────────────────────────────────────────────────────────
-
-function NotificationSkeleton() {
-  return (
-    <li className={`${styles.item} ${styles.skeleton}`} aria-hidden="true">
-      <div className={styles.skeletonBadge} />
-      <div className={styles.skeletonBody}>
-        <div className={styles.skeletonLine} />
-        <div className={`${styles.skeletonLine} ${styles.skeletonLineShort}`} />
-      </div>
-    </li>
-  );
 }
 
 // ─── Page ─────────────────────────────────────────────────────────────────────
@@ -267,12 +251,11 @@ export default function NotificationsPage() {
 
         {/* ── Loading skeleton ─────────────────────────────────────────── */}
         {loading && (
-          <ul className={styles.list} aria-label="Loading notifications" aria-busy="true">
-            {Array.from({ length: 5 }).map((_, i) => (
-              // eslint-disable-next-line react/no-array-index-key
-              <NotificationSkeleton key={i} />
-            ))}
-          </ul>
+          <NotificationListSkeleton
+            count={5}
+            listClassName={styles.list}
+            itemClassName={styles.item}
+          />
         )}
 
         {/* ── Empty state ───────────────────────────────────────────────── */}

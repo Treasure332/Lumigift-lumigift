@@ -25,7 +25,7 @@ export type GiftStatus =
   | "expired"
   | "cancelled";
 
-/** Recipient's one-time reaction to a claimed gift (issue #343). */
+/** Recipient's reaction to a claimed gift (issue #343). */
 export interface GiftReactionSummary {
   emoji: string;
   message?: string;
@@ -49,6 +49,8 @@ export interface Gift {
   mediaUrl?: string;
   /** Background theme id selected in the gift wizard (see lib/giftThemes). */
   themeId?: string;
+  /** Occasion the gift was created for (see lib/giftTemplates). */
+  occasion?: string;
   unlockAt: Date;
   status: GiftStatus;
   contractId?: string; // Soroban escrow contract instance
@@ -57,6 +59,7 @@ export interface Gift {
   cancelledAt?: Date; // set when the sender cancels the gift
   refundStatus?: RefundStatus; // refund progress after cancellation
   reaction?: GiftReactionSummary; // recipient's thank-you reaction (issue #343)
+  reactionCount?: number;
   createdAt: Date;
   updatedAt: Date;
   /** Soft-delete timestamp. NULL = active. Set by softDeleteGift(). */
@@ -149,7 +152,10 @@ export interface ApiSuccess<T> {
 export interface ApiError {
   success: false;
   error: string;
+  /** Stable machine-readable error code — see ERROR_CODES in src/server/errors.ts. */
   code?: string;
+  /** Echoes the x-correlation-id header so clients can reference a specific request. */
+  requestId?: string;
 }
 
 export type ApiResponse<T> = ApiSuccess<T> | ApiError;

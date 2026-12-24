@@ -41,6 +41,7 @@ export enum EscrowError {
   InsufficientBalance = 10,
 }
 
+/** Error raised when the escrow contract rejects an operation. `code` holds the contract's `EscrowError` value. */
 export class EscrowContractError extends Error {
   constructor(public readonly code: EscrowError) {
     super(`EscrowError(${EscrowError[code]} = ${code})`);
@@ -103,6 +104,7 @@ export interface EscrowClientOptions {
 
 // ─── Client ───────────────────────────────────────────────────────────────────
 
+/** Typed client for the Lumigift escrow Soroban contract, built from {@link EscrowClientOptions}. */
 export class EscrowClient {
   private readonly rpc: SorobanRpc.Server;
   private readonly contract: Contract;

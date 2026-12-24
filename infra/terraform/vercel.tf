@@ -252,3 +252,51 @@ resource "aws_cloudwatch_metric_alarm" "waf_blocked_spike" {
 
   alarm_actions = var.alarm_actions
 }
+
+# ─── #709: Log shipping (Vercel log drain) and retention policy ──────────────
+#
+# Production logs are shipped from Vercel to the observability platform via a
+# log drain. The drain endpoint and its signing secret are read from AWS
+# Secrets Manager (never committed). Retention policy:
+#   - application logs: 30 days
+#   - security/audit logs: 2 years
+# See docs/ops/log-retention-policy.md for the full policy and verification
+# steps (a test log entry must appear in the destination within 60 seconds).
+
+data "aws_secretsmanager_secret_version" "log_drain" {
+  secret_id = var.log_drain_secret_id
+}
+
+locals {
+  log_drain_secret = jsondecode(data.aws_secretsmanager_secret_version.log_drain.secret_string)
+
+  # Retention windows (days) enforced on the observability platform.
+  log_retention_days = {
+    application = 30
+    security    = 730 # 2 years
+  }
+}
+
+resource "vercel_project_environment_variable" "log_retention" {
+  project_id = vercel_project.frontend.id
+  key        = "LOG_RETENTION_DAYS"
+  value      = jsonencode(local.log_retention_days)
+  target     = ["production"]
+  sensitive  = false
+}
+
+resource "vercel_log_drain" "production" {
+  project_id = vercel_project.frontend.id
+  name       = "${var.vercel_project_name}-production-logs"
+  url        = local.log_drain_secret["url"]
+  secret     = local.log_drain_secret["secret"]
+  sources    = ["lambda", "edge", "build", "static"]
+  environments = ["production"]
+
+  # Structured JSON logs (pino) are forwarded as-is; PII redaction is applied
+  # in the application logger (src/lib/logger.ts) before shipping.
+  headers = {
+    "X-Log-Retention-Application-Days" = tostring(local.log_retention_days.application)
+    "X-Log-Retention-Security-Days"    = tostring(local.log_retention_days.security)
+  }
+}

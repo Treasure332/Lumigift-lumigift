@@ -6,10 +6,12 @@
  * Issue #149 — Gift message moderation & reporting.
  */
 import { NextRequest, NextResponse } from "next/server";
-import { withErrorHandler, AppError, ERROR_CODES } from "@/server/middleware";
+import { withErrorHandler, AppError, ERROR_CODES, validateBody } from "@/server/middleware";
 import { requireAdmin } from "@/server/middleware/admin";
 import { getModerationQueue, resolveReport } from "@/server/services/moderation.service";
-import type { ApiResponse, MessageReport, ModerationAction } from "@/types";
+import { createAuditLog } from "@/server/services/audit.service";
+import { resolveReportSchema } from "@/types/schemas";
+import type { ApiResponse, MessageReport } from "@/types";
 
 /** Returns all pending and resolved reports sorted newest-first (admin only). */
 export const GET = withErrorHandler(async (_req: NextRequest) => {
@@ -28,25 +30,26 @@ export const POST = withErrorHandler(async (req: NextRequest) => {
   const auth = await requireAdmin();
   if (auth instanceof NextResponse) return auth;
 
-  const body = await req.json().catch(() => null);
+  const parsed = await validateBody(req, resolveReportSchema);
+  if (!parsed.success) return parsed.response;
+  const { reportId, action } = parsed.data;
 
-  if (!body || typeof body.reportId !== "string" || !body.reportId.trim()) {
-    throw new AppError(ERROR_CODES.VALIDATION_ERROR, "reportId is required", 400);
-  }
-
-  const validActions: ModerationAction[] = ["approved", "removed"];
-  if (!validActions.includes(body.action)) {
-    throw new AppError(
-      ERROR_CODES.VALIDATION_ERROR,
-      `action must be one of: ${validActions.join(", ")}`,
-      400
-    );
-  }
-
-  const resolved = resolveReport(body.reportId, body.action as ModerationAction);
+  const resolved = resolveReport(reportId, action);
   if (!resolved) {
     throw new AppError(ERROR_CODES.GIFT_NOT_FOUND, "Report not found", 404);
   }
+
+  await createAuditLog({
+    actor: auth.userId,
+    action: "moderation_resolve",
+    resourceType: "message_report",
+    resourceId: reportId,
+    metadata: {
+      moderationAction: action,
+      giftId: resolved.giftId,
+      messageId: resolved.messageId,
+    },
+  });
 
   return NextResponse.json<ApiResponse<MessageReport>>({ success: true, data: resolved });
 });
