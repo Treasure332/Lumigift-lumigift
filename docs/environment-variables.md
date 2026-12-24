@@ -184,7 +184,7 @@ to both pools. In production it is provisioned by Terraform
 (`aws_db_instance.postgres_replica`) and stored in Secrets Manager. See
 [the read replica runbook](runbooks/read-replica.md) for lag alerting and failover.
 
-### `DB_POOL_MIN`
+### `DATABASE_POOL_MIN`
 
 |              |                   |
 | ------------ | ----------------- |
@@ -193,9 +193,9 @@ to both pools. In production it is provisioned by Terraform
 | **Format**   | Positive integer  |
 | **Example**  | `2`               |
 
-Minimum number of idle connections maintained in the connection pool.
+Minimum number of idle connections maintained in the connection pool. Read at startup by `src/lib/db.ts`.
 
-### `DB_POOL_MAX`
+### `DATABASE_POOL_MAX`
 
 |              |                    |
 | ------------ | ------------------ |
@@ -204,7 +204,10 @@ Minimum number of idle connections maintained in the connection pool.
 | **Format**   | Positive integer   |
 | **Example**  | `10`               |
 
-Maximum number of concurrent connections in the pool. Keep below the database plan's connection limit.
+Maximum number of concurrent connections in the pool. Read at startup by `src/lib/db.ts` and passed to the `pg` `Pool` constructor. Keep below the database plan's connection limit.
+
+> **Pool monitoring:** `pool.totalCount`, `pool.idleCount` and `pool.waitingCount` are exported as Prometheus gauges from `src/lib/metrics.ts` (scraped via `GET /api/metrics`). An alert fires when `waitingCount > 5` for more than 30 seconds — see `infra/monitoring/` for the alert rule.
+=======
 
 ### `DB_IDLE_TIMEOUT_MS`
 
@@ -536,6 +539,32 @@ fetches a fresh rate from the Stellar Horizon order book and repopulates the cac
 These variables enforce AML (anti-money laundering) and regulatory limits on gift amounts.  
 All values are in Nigerian Naira (NGN) with no decimal component.
 
+### `MAX_GIFT_AMOUNT_USDC`
+
+| | |
+|---|---|
+| **Required** | No (default: `10000`) |
+| **Scope** | Server only |
+| **Format** | Positive number (USDC) |
+| **Example** | `10000` |
+
+AML regulatory cap on the USDC amount of a single gift, enforced at the API layer on `POST /api/v1/gifts`.  
+Requests whose `amount` exceeds this limit are rejected with `422 Unprocessable Entity` and a clear regulatory message.  
+Configurable per environment without a code change; the smart contract enforces the same cap on-chain.
+
+### `MAX_GIFT_AMOUNT_NGN`
+
+| | |
+|---|---|
+| **Required** | No (default: `5000000`) |
+| **Scope** | Server only |
+| **Format** | Positive integer (NGN) |
+| **Example** | `5000000` |
+
+AML regulatory cap on the NGN amount of a single gift, enforced at the API layer on `POST /api/v1/gifts`.  
+Requests whose `amount` exceeds this limit are rejected with `422 Unprocessable Entity` and a clear regulatory message.  
+Configurable per environment without a code change; the smart contract enforces the same cap on-chain.
+
 ### `GIFT_MIN_AMOUNT_NGN`
 
 |              |                        |
@@ -824,6 +853,10 @@ Signing secret used to verify outbound business-account webhook deliveries. Neve
 
 `npm run secrets:validate` runs `scripts/validate-production-secrets.ts`. It is intended to be run in CI and immediately before a production deploy to catch missing, placeholder, or wrong-environment secrets.
 
+### Where values come from
+
+The validator does **not** read secret values from `.env` files or the process environment. Each validated variable is read from AWS Secrets Manager at `${SECRETS_MANAGER_PREFIX}/<VARIABLE_NAME>` (default prefix `lumigift/prod`, e.g. `lumigift/prod/STELLAR_SERVER_SECRET_KEY`). Every 🔒 variable in this document must be stored at that path in production and staging. `STELLAR_NETWORK` is read from the environment because it selects which rules apply, not because it is a secret.
+
 ### What it checks
 
 - **Presence** — every variable marked required in `src/server/config/env.ts` must be set (non-empty).
@@ -842,12 +875,14 @@ Signing secret used to verify outbound business-account webhook deliveries. Neve
 ### Usage
 
 ```bash
-# Validate the current environment (reads .env.local / process env)
+# Validate production secrets (reads lumigift/prod/* from AWS Secrets Manager)
 npm run secrets:validate
 
-# In CI, provide secrets via environment variables, not a committed file
-NEXTAUTH_SECRET="$NEXTAUTH_SECRET" npm run secrets:validate
+# Validate another environment's vault path
+SECRETS_MANAGER_PREFIX=lumigift/staging npm run secrets:validate
 ```
+
+Requires AWS credentials with `secretsmanager:GetSecretValue` on the prefix. In CI, these come from a short-lived OIDC role assumed by the job, never from static access keys.
 
 > The script never prints secret values — only variable names and the reason for failure.
 
@@ -855,64 +890,66 @@ NEXTAUTH_SECRET="$NEXTAUTH_SECRET" npm run secrets:validate
 
 ## 20. Variable Quick-Reference Table
 
-| Variable                             | Required | Scope           | Default                            |
-| ------------------------------------ | -------- | --------------- | ---------------------------------- |
-| `NEXT_PUBLIC_APP_URL`                | ✅       | Server + Client | —                                  |
-| `NEXT_PUBLIC_APP_NAME`               | No       | Server + Client | `Lumigift`                         |
-| `NEXTAUTH_URL`                       | ✅       | Server          | —                                  |
-| `NEXTAUTH_SECRET`                    | ✅       | Server          | —                                  |
-| `NEXTAUTH_SECRET_PREVIOUS`           | No       | Server          | —                                  |
-| `NEXTAUTH_ROTATION_GRACE_HOURS`      | No       | Server          | `24`                               |
-| `CSRF_SECRET`                        | ✅       | Server          | —                                  |
-| `DATABASE_URL`                       | ✅       | Server          | —                                  |
-| `READ_REPLICA_DATABASE_URL`          | No       | Server          | `DATABASE_URL`                     |
-| `DB_POOL_MIN`                        | No       | Server          | `2`                                |
-| `DB_POOL_MAX`                        | No       | Server          | `10`                               |
-| `DB_IDLE_TIMEOUT_MS`                 | No       | Server          | `10000`                            |
-| `DB_CONNECTION_TIMEOUT_MS`           | No       | Server          | `5000`                             |
-| `STELLAR_NETWORK`                    | No       | Server          | `testnet`                          |
-| `STELLAR_HORIZON_URL`                | ✅       | Server          | —                                  |
-| `STELLAR_NETWORK_PASSPHRASE`         | ✅       | Server          | —                                  |
-| `STELLAR_ESCROW_CONTRACT_ID`         | ✅       | Server          | —                                  |
-| `STELLAR_SERVER_SECRET_KEY`          | ✅       | Server          | —                                  |
-| `STELLAR_RPC_URL`                    | ✅       | Server          | —                                  |
-| `STELLAR_SERVER_PUBLIC_KEY`          | ✅       | Server          | —                                  |
-| `USDC_ISSUER`                        | ✅       | Server          | —                                  |
-| `USDC_ASSET_CODE`                    | No       | Server          | `USDC`                             |
-| `PAYSTACK_SECRET_KEY`                | ✅       | Server          | —                                  |
-| `NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY`    | ✅       | Server + Client | —                                  |
-| `STRIPE_SECRET_KEY`                  | ✅       | Server          | —                                  |
-| `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` | ✅       | Server + Client | —                                  |
-| `STRIPE_WEBHOOK_SECRET`              | ✅       | Server          | —                                  |
-| `TERMII_API_KEY`                     | ✅       | Server          | —                                  |
-| `TERMII_SENDER_ID`                   | No       | Server          | `Lumigift`                         |
-| `CRON_SECRET`                        | ✅       | Server          | —                                  |
-| `METRICS_TOKEN`                      | No       | Server          | —                                  |
-| `REDIS_URL`                          | ✅       | Server          | —                                  |
-| `EXCHANGE_RATE_CACHE_TTL`            | No       | Server          | `60`                               |
-| `GIFT_MIN_AMOUNT_NGN`                | No       | Server          | `500`                              |
-| `GIFT_MAX_AMOUNT_NGN`                | No       | Server          | `500000`                           |
-| `GIFT_DAILY_LIMIT_NGN`               | No       | Server          | `1000000`                          |
-| `CLOUDINARY_CLOUD_NAME`              | ✅       | Server          | —                                  |
-| `CLOUDINARY_API_KEY`                 | ✅       | Server          | —                                  |
-| `CLOUDINARY_API_SECRET`              | ✅       | Server          | —                                  |
-| `SENTRY_DSN`                         | No       | Server          | —                                  |
-| `NEXT_PUBLIC_SENTRY_DSN`             | No       | Server + Client | —                                  |
-| `SENTRY_ORG`                         | No       | CI only         | —                                  |
-| `SENTRY_PROJECT`                     | No       | CI only         | —                                  |
-| `SENTRY_AUTH_TOKEN`                  | No       | CI only         | —                                  |
-| `WEBAUTHN_RP_ID`                     | No       | Server          | derived from `NEXT_PUBLIC_APP_URL` |
-| `WEBAUTHN_RP_NAME`                   | No       | Server          | `NEXT_PUBLIC_APP_NAME`             |
-| `WEBAUTHN_ORIGIN`                    | No       | Server          | `NEXT_PUBLIC_APP_URL`              |
-| `WEBAUTHN_CHALLENGE_TTL_SEC`         | No       | Server          | `300`                              |
-| `REFERRAL_CODE_LENGTH`               | No       | Server          | `8`                                |
-| `REFERRAL_REWARD_NGN`                | No       | Server          | `500`                              |
-| `REFERRAL_MAX_REWARDS_PER_USER`      | No       | Server          | `50`                               |
-| `REFERRAL_ENABLED`                   | No       | Server          | `true`                             |
-| `BUSINESS_ACCOUNTS_ENABLED`          | No       | Server          | `false`                            |
-| `BUSINESS_MAX_TEAM_MEMBERS`          | No       | Server          | `10`                               |
-| `BUSINESS_INVOICE_PREFIX`            | No       | Server          | `INV`                              |
-| `BUSINESS_WEBHOOK_SECRET` 🔒         | No       | Server          | —                                  |
+| Variable | Required | Scope | Default |
+|---|---|---|---|
+| `NEXT_PUBLIC_APP_URL` | ✅ | Server + Client | — |
+| `NEXT_PUBLIC_APP_NAME` | No | Server + Client | `Lumigift` |
+| `NEXTAUTH_URL` | ✅ | Server | — |
+| `NEXTAUTH_SECRET` | ✅ | Server | — |
+| `NEXTAUTH_SECRET_PREVIOUS` | No | Server | — |
+| `NEXTAUTH_ROTATION_GRACE_HOURS` | No | Server | `24` |
+| `CSRF_SECRET` | ✅ | Server | — |
+| `DATABASE_URL` | ✅ | Server | — |
+| `READ_REPLICA_DATABASE_URL` | No | Server | `DATABASE_URL` |
+| `DATABASE_POOL_MIN` | No | Server | `2` |
+| `DATABASE_POOL_MAX` | No | Server | `10` |
+| `DB_IDLE_TIMEOUT_MS` | No | Server | `10000` |
+| `DB_CONNECTION_TIMEOUT_MS` | No | Server | `5000` |
+| `STELLAR_NETWORK` | No | Server | `testnet` |
+| `STELLAR_HORIZON_URL` | ✅ | Server | — |
+| `STELLAR_NETWORK_PASSPHRASE` | ✅ | Server | — |
+| `STELLAR_ESCROW_CONTRACT_ID` | ✅ | Server | — |
+| `STELLAR_SERVER_SECRET_KEY` | ✅ | Server | — |
+| `STELLAR_RPC_URL` | ✅ | Server | — |
+| `STELLAR_SERVER_PUBLIC_KEY` | ✅ | Server | — |
+| `USDC_ISSUER` | ✅ | Server | — |
+| `USDC_ASSET_CODE` | No | Server | `USDC` |
+| `PAYSTACK_SECRET_KEY` | ✅ | Server | — |
+| `NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY` | ✅ | Server + Client | — |
+| `STRIPE_SECRET_KEY` | ✅ | Server | — |
+| `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` | ✅ | Server + Client | — |
+| `STRIPE_WEBHOOK_SECRET` | ✅ | Server | — |
+| `TERMII_API_KEY` | ✅ | Server | — |
+| `TERMII_SENDER_ID` | No | Server | `Lumigift` |
+| `CRON_SECRET` | ✅ | Server | — |
+| `METRICS_TOKEN` | No | Server | — |
+| `REDIS_URL` | ✅ | Server | — |
+| `EXCHANGE_RATE_CACHE_TTL` | No | Server | `60` |
+| `MAX_GIFT_AMOUNT_USDC` | No | Server | `10000` |
+| `MAX_GIFT_AMOUNT_NGN` | No | Server | `5000000` |
+| `GIFT_MIN_AMOUNT_NGN` | No | Server | `500` |
+| `GIFT_MAX_AMOUNT_NGN` | No | Server | `500000` |
+| `GIFT_DAILY_LIMIT_NGN` | No | Server | `1000000` |
+| `CLOUDINARY_CLOUD_NAME` | ✅ | Server | — |
+| `CLOUDINARY_API_KEY` | ✅ | Server | — |
+| `CLOUDINARY_API_SECRET` | ✅ | Server | — |
+| `SENTRY_DSN` | No | Server | — |
+| `NEXT_PUBLIC_SENTRY_DSN` | No | Server + Client | — |
+| `SENTRY_ORG` | No | CI only | — |
+| `SENTRY_PROJECT` | No | CI only | — |
+| `SENTRY_AUTH_TOKEN` | No | CI only | — |
+| `WEBAUTHN_RP_ID` | No | Server | derived from `NEXT_PUBLIC_APP_URL` |
+| `WEBAUTHN_RP_NAME` | No | Server | `NEXT_PUBLIC_APP_NAME` |
+| `WEBAUTHN_ORIGIN` | No | Server | `NEXT_PUBLIC_APP_URL` |
+| `WEBAUTHN_CHALLENGE_TTL_SEC` | No | Server | `300` |
+| `REFERRAL_CODE_LENGTH` | No | Server | `8` |
+| `REFERRAL_REWARD_NGN` | No | Server | `500` |
+| `REFERRAL_MAX_REWARDS_PER_USER` | No | Server | `50` |
+| `REFERRAL_ENABLED` | No | Server | `true` |
+| `BUSINESS_ACCOUNTS_ENABLED` | No | Server | `false` |
+| `BUSINESS_MAX_TEAM_MEMBERS` | No | Server | `10` |
+| `BUSINESS_INVOICE_PREFIX` | No | Server | `INV` |
+| `BUSINESS_WEBHOOK_SECRET` 🔒 | No | Server | — |
 
 Variables marked 🔒 are sensitive — never commit real values.
 

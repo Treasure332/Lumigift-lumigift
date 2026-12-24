@@ -18,6 +18,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { randomUUID } from "crypto";
+import { applySecurityHeaders } from "@/lib/security-headers";
 
 export function middleware(req: NextRequest) {
   // Honour an upstream correlation ID (e.g. from a load balancer), or mint a
@@ -37,10 +38,7 @@ export function middleware(req: NextRequest) {
   res.headers.set("X-Request-Id", requestId);
   res.headers.set("x-correlation-id", requestId);
 
-  res.headers.set("X-Frame-Options", "DENY");
-  res.headers.set("Content-Security-Policy", "frame-ancestors 'none'");
-
-  return res;
+  return applySecurityHeaders(res);
 }
 
 export const config = {

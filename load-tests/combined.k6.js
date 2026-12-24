@@ -26,6 +26,10 @@ const creationDuration = new Trend("gift_creation_duration", true);
 const claimDuration = new Trend("gift_claim_duration", true);
 const dashboardErrors = new Rate("dashboard_listing_errors");
 const dashboardDuration = new Trend("dashboard_listing_duration", true);
+const poolScrapeErrors = new Rate("pool_metrics_scrape_errors");
+const poolWaitingCount = new Trend("pool_waiting_count", false);
+const poolTotalCount = new Trend("pool_total_count", false);
+const poolIdleCount = new Trend("pool_idle_count", false);
 
 // ─── Threshold config ─────────────────────────────────────────────────────────
 // CI (staging gate): p95 < 500ms, error rate < 0.1% at 50 concurrent users.
@@ -36,7 +40,13 @@ const ERROR_RATE = Number(__ENV.ERROR_RATE || (IS_CI ? 0.001 : 0.01));
 const VUS = Number(__ENV.VUS || (IS_CI ? 50 : 100));
 const CLAIM_VUS = Number(__ENV.CLAIM_VUS || (IS_CI ? 50 : 50));
 const DASHBOARD_VUS = Number(__ENV.DASHBOARD_VUS || (IS_CI ? 50 : 50));
+const POOL_VUS = Number(__ENV.POOL_VUS || 100);
 const DURATION = __ENV.DURATION || "30s";
+// Pool monitoring scenario (issue #650): 100 concurrent requests while
+// scraping the Prometheus endpoint to observe pg pool gauges.
+const POOL_SCENARIO_ENABLED = __ENV.POOL_SCENARIO !== "false";
+const POOL_MAX_WAITING = Number(__ENV.POOL_MAX_WAITING || 5);
+const METRICS_PATH = __ENV.METRICS_PATH || "/api/metrics";
 
 // ─── Options ──────────────────────────────────────────────────────────────────
 export const options = {
@@ -59,6 +69,16 @@ export const options = {
       duration: DURATION,
       exec: "listDashboard",
     },
+    ...(POOL_SCENARIO_ENABLED
+      ? {
+          pool_metrics: {
+            executor: "constant-vus",
+            vus: 1,
+            duration: DURATION,
+            exec: "scrapePoolMetrics",
+          },
+        }
+      : {}),
   },
   thresholds: {
     gift_creation_duration: [`p(95)<${P95_MS}`],
@@ -68,6 +88,12 @@ export const options = {
     gift_claim_errors: [`rate<${ERROR_RATE}`],
     dashboard_listing_errors: [`rate<${ERROR_RATE}`],
     http_req_failed: [`rate<${ERROR_RATE}`],
+    ...(POOL_SCENARIO_ENABLED
+      ? {
+          pool_metrics_scrape_errors: [`rate<${ERROR_RATE}`],
+          pool_waiting_count: [`max<${POOL_MAX_WAITING}`],
+        }
+      : {}),
   },
 };
 
@@ -142,4 +168,40 @@ export function listDashboard() {
   const ok = check(res, { "dashboard listed (200)": (r) => r.status === 200 });
   dashboardErrors.add(!ok);
   sleep(0.2);
+}
+
+// ─── Scenario: pool metrics scrape ────────────────────────────────────────────
+// Scrapes the Prometheus endpoint and records the pg pool gauges so the load
+// test can validate pool behaviour (waitingCount must stay <= POOL_MAX_WAITING)
+// while 100 concurrent requests are in flight.
+function parsePoolGauge(body, name) {
+  const re = new RegExp(`^${name}\\s+([0-9.eE+-]+)$`, "m");
+  const match = re.exec(body);
+  return match ? Number(match[1]) : null;
+}
+
+export function scrapePoolMetrics() {
+  const res = http.get(`${BASE_URL}${METRICS_PATH}`, {
+    tags: { name: "GET /api/metrics" },
+  });
+
+  const ok = check(res, { "pool metrics scraped (200)": (r) => r.status === 200 });
+  poolScrapeErrors.add(!ok);
+
+  if (ok) {
+    const total = parsePoolGauge(res.body, "db_pool_total_count");
+    const idle = parsePoolGauge(res.body, "db_pool_idle_count");
+    const waiting = parsePoolGauge(res.body, "db_pool_waiting_count");
+
+    if (total !== null) poolTotalCount.add(total);
+    if (idle !== null) poolIdleCount.add(idle);
+    if (waiting !== null) {
+      poolWaitingCount.add(waiting);
+      check(waiting, {
+        [`pool waitingCount <= ${POOL_MAX_WAITING}`]: (w) => w <= POOL_MAX_WAITING,
+      });
+    }
+  }
+
+  sleep(1);
 }

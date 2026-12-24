@@ -106,6 +106,7 @@ export async function jwtCallback(params: {
   };
 }
 
+/** NextAuth JWT options: signing/encoding delegates to the current secret, with rotation-aware decode. */
 export const jwtRotationOptions = {
   /**
    * Encode always uses the current NEXTAUTH_SECRET so new tokens are signed

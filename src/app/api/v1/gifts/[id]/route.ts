@@ -13,7 +13,7 @@ export const GET = withErrorHandler(async (_req: NextRequest, context: unknown) 
 
   if (!gift) {
     return NextResponse.json<ApiResponse<never>>(
-      { success: false, error: "Gift not found" },
+      { success: false, error: "Gift not found", code: "GIFT_NOT_FOUND" },
       { status: 404 }
     );
   }
@@ -67,7 +67,7 @@ export const DELETE = withErrorHandler(
     const session = await getServerSession(authOptions);
     if (!session?.user) {
       return NextResponse.json<ApiResponse<never>>(
-        { success: false, error: "Unauthorized" },
+        { success: false, error: "Unauthorized", code: "UNAUTHORIZED" },
         { status: 401 }
       );
     }
@@ -77,7 +77,7 @@ export const DELETE = withErrorHandler(
 
     if (!gift) {
       return NextResponse.json<ApiResponse<never>>(
-        { success: false, error: "Gift not found" },
+        { success: false, error: "Gift not found", code: "GIFT_NOT_FOUND" },
         { status: 404 }
       );
     }

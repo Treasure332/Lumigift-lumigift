@@ -4,7 +4,7 @@
  * Lightweight i18n — Issue #277
  *
  * No external dependencies. Uses React context + localStorage for persistence.
- * All 3 supported locales are LTR; no RTL handling is needed.
+ * All 4 supported locales are LTR; no RTL handling is needed.
  *
  * Usage:
  *   const { t, locale, setLocale } = useTranslation();
@@ -63,6 +63,14 @@ export function isSupportedLocale(value: unknown): value is Locale {
     typeof value === "string" &&
     SUPPORTED_LOCALES.some((entry) => entry.code === value)
   );
+}
+
+/**
+ * Coerce an arbitrary value (e.g. a value read from localStorage) into a
+ * supported locale, falling back to DEFAULT_LOCALE when it is not recognised.
+ */
+export function sanitiseLocale(value: unknown): Locale {
+  return isSupportedLocale(value) ? value : DEFAULT_LOCALE;
 }
 
 export const DEFAULT_LOCALE: Locale = "en";

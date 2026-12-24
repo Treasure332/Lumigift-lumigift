@@ -11,6 +11,7 @@ import { OfflineBanner } from "@/components/ui/OfflineBanner";
 import { ConfirmationSafetyNotice } from "@/components/ui/ConfirmationSafetyNotice";
 import { useNetworkStatus } from "@/hooks/useNetworkStatus";
 import { useGiftDraft } from "@/hooks/useGiftDraft";
+import { useCsrf } from "@/hooks/useCsrf";
 import { TemplateSelector } from "./TemplateSelector";
 import { WizardProgress } from "./WizardProgress";
 import { GiftPreviewCard } from "./GiftPreviewCard";
@@ -81,7 +82,30 @@ function formatLocalDateTime(utcIso: string): string {
 }
 
 export function GiftWizard() {
-  const { draft, saveDraft, clearDraft } = useGiftDraft();
+  const { draft, readDraft, saveDraft, clearDraft } = useGiftDraft();
+  const { csrfFetch } = useCsrf();
+
+  const [navigating, setNavigating] = useState(false);
+  const [loading, setLoading] = useState(false);
+
+  // Initialise step from draft (if available) so the wizard resumes after refresh
+  const [step, setStep] = useState<number>(() => {
+    const initialDraft = readDraft();
+    // Never restore directly to the review step — require the user to
+    // complete the flow again so no stale data is submitted.
+    if (initialDraft && initialDraft.step > STEP_OCCASION && initialDraft.step < STEP_REVIEW) {
+      return initialDraft.step;
+    }
+    return STEP_OCCASION;
+  });
+
+  const [template, setTemplate] = useState<GiftTemplate>(BLANK_TEMPLATE);
+  const [error, setError] = useState<string | null>(null);
+  const [mutationOutcome, setMutationOutcome] = useState<MutationOutcome>("idle");
+
+  const { isOnline } = useNetworkStatus();
+
+  const queryClient = useQueryClient();
   const {
     register,
     handleSubmit,
@@ -91,7 +115,6 @@ export function GiftWizard() {
     watch,
     reset,
     formState: { errors },
-    reset,
   } = useForm<CreateGiftFormInput>({
     resolver: zodResolver(createGiftSchema),
     defaultValues: {
@@ -108,6 +131,18 @@ export function GiftWizard() {
 
   // Track whether we've shown the restore draft banner
   const [showRestoreBanner, setShowRestoreBanner] = useState(false);
+
+  // Refs for the first focusable field of each step, used to move focus when
+  // the wizard advances or goes back (WCAG 2.1 SC 2.1.1 / 2.4.3).
+  const stepHeadingRef = useRef<HTMLHeadingElement>(null);
+  const recipientNameRef = useRef<HTMLInputElement>(null);
+  const amountRef = useRef<HTMLInputElement>(null);
+  const unlockRef = useRef<HTMLDivElement>(null);
+  const reviewHeadingRef = useRef<HTMLHeadingElement>(null);
+  const hasMountedRef = useRef(false);
+  // Ref to the element that opened the Stripe checkout view, so focus can be
+  // returned to it when the dialog/view closes.
+  const stripeTriggerRef = useRef<HTMLElement | null>(null);
 
   // Initialise step from draft (if available) so the wizard resumes after refresh.
   // Also re-sync step and form values whenever the draft changes — this covers
@@ -151,19 +186,26 @@ export function GiftWizard() {
     typeof crypto !== "undefined" ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`
   );
 
-  /** Saves current non-sensitive form values to localStorage with the given step index. */
-  function persistDraft(targetStep: number) {
-    const values = getValues();
-    saveDraft({
-      step: targetStep,
-      recipientName: values.recipientName,
-      recipientEmail: values.recipientEmail,
-      amountNgn: values.amountNgn,
-      message: values.message,
-      unlockAt: values.unlockAt,
-      paymentProvider: values.paymentProvider,
-    });
-  }
+  /**
+   * Persists the safe (non-phone) draft fields together with the given step so
+   * a refresh mid-wizard resumes where the user left off.
+   */
+  const persistDraft = useCallback(
+    (stepToPersist: number) => {
+      const values = getValues();
+      saveDraft({
+        step: stepToPersist,
+        recipientName: values.recipientName,
+        recipientEmail: values.recipientEmail,
+        amountNgn: typeof values.amountNgn === "number" ? values.amountNgn : undefined,
+        message: values.message,
+        unlockAt: values.unlockAt,
+        templateId: template.id,
+        paymentProvider: values.paymentProvider,
+      });
+    },
+    [getValues, saveDraft, template.id]
+  );
 
   /** Accept the restored draft — keep the data and dismiss the banner. */
   function acceptDraft() {
@@ -186,10 +228,50 @@ export function GiftWizard() {
     setShowRestoreBanner(false);
   }
 
+  // Move focus to the first field of the newly shown step whenever the step
+  // changes (skipping the initial mount so we don't steal focus on page load).
+  useEffect(() => {
+    if (!hasMountedRef.current) {
+      hasMountedRef.current = true;
+      return;
+    }
+    switch (step) {
+      case STEP_OCCASION:
+        stepHeadingRef.current?.focus();
+        break;
+      case STEP_RECIPIENT:
+        recipientNameRef.current?.focus();
+        break;
+      case STEP_AMOUNT:
+        amountRef.current?.focus();
+        break;
+      case STEP_UNLOCK:
+        unlockRef.current?.focus();
+        break;
+      case STEP_REVIEW:
+        reviewHeadingRef.current?.focus();
+        break;
+    }
+  }, [step]);
+
+  // When the Stripe checkout view is dismissed, return focus to the element
+  // that triggered it.
+  useEffect(() => {
+    if (!stripeCheckout && stripeTriggerRef.current) {
+      stripeTriggerRef.current.focus();
+      stripeTriggerRef.current = null;
+    }
+  }, [stripeCheckout]);
+
   function handleTemplateSelect(tpl: GiftTemplate) {
     setTemplate(tpl);
     if (tpl.suggestedMessage) {
       setValue("message", tpl.suggestedMessage);
+    }
+    // Occasion sets the default card theme; the sender can still change it in ThemePicker.
+    setValue("occasion", tpl.id === BLANK_TEMPLATE.id ? undefined : tpl.id);
+    if (tpl.themeId) {
+      setValue("themeId", tpl.themeId);
     }
     const next = STEP_RECIPIENT;
     persistDraft(next);
@@ -232,7 +314,7 @@ export function GiftWizard() {
       };
 
       try {
-        const res = await fetch("/api/gifts", {
+        const res = await csrfFetch("/api/v1/gifts", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -278,7 +360,7 @@ export function GiftWizard() {
         setLoading(false);
       }
     },
-    [isOnline]
+    [isOnline, theme]
   );
 
   const onSubmit = async (data: CreateGiftFormInput) => {
@@ -321,7 +403,14 @@ export function GiftWizard() {
           mutation fires, to avoid confusing users on earlier wizard steps. */}
       {step === STEP_REVIEW && <OfflineBanner onRetry={canRetry ? handleRetry : undefined} />}
 
-      {step === STEP_OCCASION && <TemplateSelector onSelect={handleTemplateSelect} />}
+      {step === STEP_OCCASION && (
+        <div>
+          <h2 ref={stepHeadingRef} tabIndex={-1} className={styles.stepTitle}>
+            Choose a gift template
+          </h2>
+          <TemplateSelector onSelect={handleTemplateSelect} />
+        </div>
+      )}
 
       {step === STEP_RECIPIENT && (
         <div className={styles.stepContent}>
@@ -331,6 +420,12 @@ export function GiftWizard() {
             placeholder="e.g. Amara"
             error={errors.recipientName?.message}
             {...register("recipientName")}
+            ref={(el) => {
+              // Merge react-hook-form's ref with our focus ref.
+              const { ref: rhfRef } = register("recipientName");
+              rhfRef(el);
+              recipientNameRef.current = el;
+            }}
           />
           {/*
            * Phone is intentionally NOT pre-filled from the draft.
@@ -372,6 +467,11 @@ export function GiftWizard() {
             min={500}
             error={errors.amountNgn?.message}
             {...register("amountNgn", { valueAsNumber: true })}
+            ref={(el) => {
+              const { ref: rhfRef } = register("amountNgn", { valueAsNumber: true });
+              rhfRef(el);
+              amountRef.current = el;
+            }}
           />
           <div className="input-group">
             <label className="input-label" htmlFor="message">
@@ -386,6 +486,26 @@ export function GiftWizard() {
             />
             {errors.message && <span className="input-error-msg">{errors.message.message}</span>}
           </div>
+          <ThemePicker selectedId={theme.id} onChange={setTheme} />
+
+          {/* Public visibility opt-in — explicit and off by default (issue #702) */}
+          <div className={styles.publicToggle}>
+            <label className={styles.publicToggleLabel}>
+              <input
+                type="checkbox"
+                className={styles.publicToggleCheckbox}
+                {...register("isPublic")}
+              />
+              <span>
+                <strong>Share publicly</strong>
+                <span className={styles.publicToggleHint}>
+                  Feature this gift on the public explore page. Amount and recipient identity are
+                  always hidden.
+                </span>
+              </span>
+            </label>
+          </div>
+
           <div className={styles.nav}>
             <Button variant="secondary" onClick={back}>
               Back
@@ -400,14 +520,16 @@ export function GiftWizard() {
       {step === STEP_UNLOCK && (
         <div className={styles.stepContent}>
           <h2 className={styles.stepTitle}>When should it unlock?</h2>
-          <DateTimeInput
-            label="Unlock Date &amp; Time"
-            value={getValues("unlockAt")}
-            onChange={(utcIso) => setValue("unlockAt", utcIso, { shouldValidate: true })}
-            hint="Choose a future date and time. The recipient won't see the gift until then."
-            error={errors.unlockAt?.message}
-            required
-          />
+          <div ref={unlockRef} tabIndex={-1}>
+            <DateTimeInput
+              label="Unlock Date &amp; Time"
+              value={getValues("unlockAt")}
+              onChange={(utcIso) => setValue("unlockAt", utcIso, { shouldValidate: true })}
+              hint="Choose a future date and time. The recipient won't see the gift until then."
+              error={errors.unlockAt?.message}
+              required
+            />
+          </div>
           {getValues("unlockAt") && (
             <p className={styles.localTimeHint} role="note">
               Your local time: {formatLocalDateTime(getValues("unlockAt"))}
@@ -425,7 +547,12 @@ export function GiftWizard() {
       )}
 
       {step === STEP_REVIEW && stripeCheckout && (
-        <div className={styles.stepContent}>
+        <div
+          className={styles.stepContent}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Pay with card (USD)"
+        >
           <h2 className={styles.stepTitle}>Pay with card (USD)</h2>
           <StripePaymentForm
             clientSecret={stripeCheckout.clientSecret}
@@ -436,10 +563,13 @@ export function GiftWizard() {
 
       {step === STEP_REVIEW && !stripeCheckout && (
         <form onSubmit={handleSubmit(onSubmit as Parameters<typeof handleSubmit>[0])} noValidate>
-          <h2 className={styles.stepTitle}>Review your gift</h2>
+          <h2 ref={reviewHeadingRef} tabIndex={-1} className={styles.stepTitle}>
+            Review your gift
+          </h2>
           <GiftPreviewCard
             data={getValues()}
             template={template}
+            theme={theme}
             onEdit={(targetStep) => {
               persistDraft(targetStep);
               setStep(targetStep);
@@ -501,7 +631,14 @@ export function GiftWizard() {
             <Button type="button" variant="secondary" onClick={back} disabled={loading}>
               Back
             </Button>
-            <Button type="submit" loading={loading} disabled={!isOnline}>
+            <Button
+              type="submit"
+              loading={loading}
+              disabled={!isOnline}
+              onClick={(e) => {
+                stripeTriggerRef.current = e.currentTarget;
+              }}
+            >
               {isOnline ? "Continue to Payment" : "Offline…"}
             </Button>
           </div>

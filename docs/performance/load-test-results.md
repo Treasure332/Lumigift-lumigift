@@ -233,3 +233,66 @@ BASE_URL=http://localhost:3000 CRON_SECRET=<secret> \
 > To be filled after baseline run. File follow-up issues for any p99 > 20 s or error rate > 1%.
 
 - [ ] TBD after first run against staging
+
+---
+
+## Concurrent Scheduler Unlock — Exactly-Once Check (Issue #683)
+
+> **Script:** `load-tests/cron-unlock-concurrent.k6.js`
+> **Endpoint:** `GET /api/v1/cron/unlock`
+> **Invariant:** each seeded locked gift is unlocked exactly once across all concurrent runs
+
+### Scenario
+
+Fires 10 scheduler-like calls at the same time. Each response reports `data.processed`.
+The sum across all calls must equal the number of eligible gifts. A higher sum means a gift
+was processed by two runs (double-processing). A lower sum means gifts were skipped.
+
+### Seed requirements
+
+- Staging database seeded with **1,000** gifts in `status = 'locked'` whose `unlock_at` is in the past.
+- `EXPECTED_UNLOCKS=1000` must match the seed count.
+
+### How to run
+
+```bash
+BASE_URL=https://staging.example.com CRON_SECRET=<secret> EXPECTED_UNLOCKS=1000 \
+  k6 run load-tests/cron-unlock-concurrent.k6.js \
+  --out json=load-tests/results/cron-unlock-concurrent-$(date +%s).json
+```
+
+### Thresholds
+
+| Metric                              | Threshold        |
+| ----------------------------------- | ---------------- |
+| `cron_unlocks_processed_total`      | == EXPECTED_UNLOCKS (exactly-once) |
+| `cron_unlock_run_errors` rate       | == 0%            |
+| `http_req_failed` rate              | == 0%            |
+| `cron_unlock_run_duration_ms` p95   | < 30 000 ms      |
+
+### Baseline Results (to be filled after first staging run)
+
+| Metric                         | Value |
+| ------------------------------ | ----- |
+| Concurrent runs                | 10    |
+| Expected unlocks               | 1000  |
+| Total processed (sum)          | —     |
+| Exactly-once result            | —     |
+| Run p95 duration               | — ms  |
+| Run error rate                 | — %   |
+| Date                           | —     |
+| Environment                    | —     |
+
+### CI
+
+Runs in the staging job of `.github/workflows/deploy.yml` (step "Run concurrent unlock exactly-once test (staging)"),
+before the production deploy job. Requires the `STAGING_CRON_SECRET` secret in the `staging` environment and
+`STAGING_APP_URL` as a variable. The seeded 1,000-gift dataset is **not yet automated**; it must be seeded in staging
+before the step runs, or the exactly-once threshold will fail.
+
+### Known risk
+
+`processUnlocks` (`src/server/services/scheduler.service.ts`) loops over gifts and awaits
+`updateGiftStatus` per gift without a row lock. Concurrent runs can read the same gift as `locked`
+before either updates it. The `SELECT … FOR UPDATE SKIP LOCKED` pattern used by `processExpiries`
+is not applied to the unlock path. This test is expected to fail until that is fixed.

@@ -12,27 +12,22 @@
  */
 import { NextRequest, NextResponse } from "next/server";
 import { encode } from "next-auth/jwt";
-import { withErrorHandler, AppError, ERROR_CODES } from "@/server/middleware";
+import { withErrorHandler, AppError, ERROR_CODES, validateBody } from "@/server/middleware";
 import pool from "@/lib/db";
-import { normalizePhone } from "@/lib/phone";
 import { verifyAuthentication } from "@/lib/webauthn";
+import { setSessionCookie } from "@/lib/auth-cookies";
 import type { AuthenticationResponseJSON } from "@simplewebauthn/server";
+import { webauthnLoginVerifySchema } from "@/types/schemas";
 import type { ApiResponse } from "@/types";
 
-const isProd = process.env.NODE_ENV === "production";
-const SESSION_COOKIE_NAME = isProd
-  ? "__Secure-next-auth.session-token"
-  : "next-auth.session-token";
 // Matches the default NextAuth JWT session maxAge (30 days).
 const SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 
 export const POST = withErrorHandler(async (req: NextRequest) => {
-  const body = await req.json().catch(() => null);
-  const phone = typeof body?.phone === "string" ? normalizePhone(body.phone) : null;
-  const response = body?.response as AuthenticationResponseJSON | undefined;
-  if (!phone || !response || typeof response.id !== "string") {
-    throw new AppError(ERROR_CODES.VALIDATION_ERROR, "phone and response are required", 400);
-  }
+  const parsed = await validateBody(req, webauthnLoginVerifySchema);
+  if (!parsed.success) return parsed.response;
+  const { phone } = parsed.data;
+  const response = parsed.data.response as unknown as AuthenticationResponseJSON;
 
   const { rows } = await pool.query<{ id: string; phone: string }>(
     "SELECT id, phone FROM users WHERE phone = $1",
@@ -43,7 +38,16 @@ export const POST = withErrorHandler(async (req: NextRequest) => {
     throw new AppError(ERROR_CODES.VERIFICATION_FAILED, "Passkey login failed", 400);
   }
 
-  const verified = await verifyAuthentication(user.id, response);
+  // Issue #713: verifyAuthentication enforces the pinned RP ID, consumes the
+  // single-use challenge in the DB, and validates the credential counter to
+  // detect cloned authenticators. Any failure is reported generically so no
+  // internal details (RP ID, counter values, challenge state) leak to clients.
+  let verified = false;
+  try {
+    verified = await verifyAuthentication(user.id, response);
+  } catch {
+    verified = false;
+  }
   if (!verified) {
     throw new AppError(ERROR_CODES.VERIFICATION_FAILED, "Passkey login failed", 400);
   }
@@ -65,12 +69,6 @@ export const POST = withErrorHandler(async (req: NextRequest) => {
     success: true,
     data: { loggedIn: true },
   });
-  res.cookies.set(SESSION_COOKIE_NAME, token, {
-    httpOnly: true,
-    sameSite: "strict",
-    secure: isProd,
-    path: "/",
-    maxAge: SESSION_MAX_AGE_SECONDS,
-  });
+  setSessionCookie(res, token, SESSION_MAX_AGE_SECONDS);
   return res;
 });

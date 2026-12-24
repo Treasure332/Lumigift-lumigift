@@ -27,7 +27,7 @@ async function handler(req: NextRequest): Promise<NextResponse> {
 
   if (!userId || !fingerprint) {
     return NextResponse.json<ApiResponse<never>>(
-      { success: false, error: "userId and fingerprint are required" },
+      { success: false, error: "userId and fingerprint are required", code: "VALIDATION_ERROR" },
       { status: 400 }
     );
   }

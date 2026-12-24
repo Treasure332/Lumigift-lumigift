@@ -9,13 +9,17 @@ Thank you for your interest in contributing! Lumigift is an open-source project 
 - [Getting Started](#getting-started)
 - [Environment Variables](#environment-variables)
 - [Docker Development Setup](#docker-development-setup)
+- [Database Setup](#database-setup)
 - [Running Tests](#running-tests)
 - [Architecture Overview](#architecture-overview)
 - [Development Workflow](#development-workflow)
+- [npm Scripts Reference](#npm-scripts-reference)
 - [Common Pitfalls](#common-pitfalls)
+- [Troubleshooting Setup Failures](#troubleshooting-setup-failures)
 - [Commit Convention](#commit-convention)
 - [Pull Request Process](#pull-request-process)
 - [Branch Protection Rules](#branch-protection-rules)
+- [Dependency Updates](#dependency-updates)
 - [Smart Contract Contributions](#smart-contract-contributions)
 - [Reporting Bugs](#reporting-bugs)
 
@@ -55,13 +59,14 @@ A screen-recorded walkthrough is available to help first-time contributors get u
 
 ### Prerequisites
 
-| Tool        | Version                                       |
-| ----------- | --------------------------------------------- |
-| Node.js     | ≥ 20                                          |
-| npm         | ≥ 10                                          |
-| Rust        | stable (for contract work)                    |
-| Stellar CLI | latest                                        |
-| gitleaks    | ≥ 8 (required for pre-commit secret scanning) |
+| Tool                    | Version                                       |
+| ----------------------- | --------------------------------------------- |
+| Node.js                 | ≥ 20                                          |
+| npm                     | ≥ 10                                          |
+| Docker & Docker Compose | Docker + Compose v2 (for Postgres and Redis)  |
+| Rust                    | stable (for contract work)                    |
+| Stellar CLI             | latest                                        |
+| gitleaks                | ≥ 8 (required for pre-commit secret scanning) |
 
 Install gitleaks before your first commit:
 
@@ -95,9 +100,12 @@ npm install
 cp .env.example .env.local
 # Fill in the required values (see Environment Variables below)
 
-# 5. Start the dev server
+# 5. Start Postgres and Redis (see Docker Development Setup), then the dev server
+docker compose -f docker-compose.dev.yml up -d postgres redis
 npm run dev
 ```
+
+Then follow [Database Setup](#database-setup) to apply migrations and seed the test database.
 
 Open [http://localhost:3000](http://localhost:3000).
 
@@ -124,53 +132,105 @@ All local configuration lives in `.env.local` (git-ignored). Copy `.env.example`
 
 ## Docker Development Setup
 
-The fastest way to get a fully working environment (app + Postgres + Redis) is Docker Compose:
+Use the **dev** compose file. The root `docker-compose.yml` is the hardened production configuration: it refuses to start unless secrets such as `POSTGRES_PASSWORD`, `NEXTAUTH_SECRET` and `DATABASE_URL` are injected from a managed secret store, so `docker compose up --build -d` will fail on a laptop.
 
 ```bash
-# Build and start all services in the background
-docker compose up --build -d
+# Build and start app + Postgres + Redis (foreground; append -- -d to detach)
+npm run docker:up:dev
 
 # Tail logs for the app
-docker compose logs -f app
+docker compose -f docker-compose.dev.yml logs -f app
 
-# Stop everything
-docker compose down
+# Check that postgres and redis report "healthy"
+docker compose -f docker-compose.dev.yml ps
+
+# Stop the dev stack
+docker compose -f docker-compose.dev.yml down
 ```
+
+> `npm run docker:down` runs against the root production file. Use the explicit `-f docker-compose.dev.yml` form above to stop the dev stack.
 
 This starts:
 
-- **app** — Next.js dev server on [http://localhost:3000](http://localhost:3000)
-- **postgres** — on `localhost:5432`
-- **redis** — on `localhost:6379`
+- **app**: Next.js dev server on [http://localhost:3000](http://localhost:3000)
+- **postgres**: on `localhost:5432`, user `lumigift`, password `lumigift_dev_password`, database `lumigift`
+- **redis**: on `localhost:6379`
 
-If you prefer running the app on your host (for faster HMR), start only the backing services:
+Compose reads `.env` (not `.env.local`) for `${VAR}` interpolation. If the containerised app needs a value such as a Stellar or Paystack key, put it in the git-ignored root `.env` as well.
+
+**Running the app on your host instead** (faster hot reload): start only the backing services, then run the dev server. Do not run both the `app` container and `npm run dev`, because both bind port 3000.
 
 ```bash
-docker compose up -d postgres redis
+docker compose -f docker-compose.dev.yml up -d postgres redis
 npm run dev
 ```
+
+In this mode, `.env.local` must use `localhost` hosts. The `postgres` and `redis` hostnames only resolve inside the Compose network:
+
+```env
+DATABASE_URL=postgresql://lumigift:lumigift_dev_password@localhost:5432/lumigift
+REDIS_URL=redis://localhost:6379
+```
+
+---
+
+## Database Setup
+
+### Migrations
+
+`migrations/*.sql` is mounted into the Postgres init directory. Migrations run automatically, in filename order, the first time the `postgres-data` volume is created.
+
+If you pull new migration files into an existing volume, apply only the new file:
+
+```bash
+docker compose -f docker-compose.dev.yml exec -T postgres \
+  psql -U lumigift -d lumigift -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/<new-file>.sql
+```
+
+To wipe local data and re-run every migration from scratch (**destructive**: deletes local Postgres and Redis data):
+
+```bash
+docker compose -f docker-compose.dev.yml down -v
+npm run docker:up:dev
+```
+
+### Test database seed
+
+Integration tests (and CI) use a separate database, `lumigift_test`, which the dev container does **not** create. Create it once, then seed it:
+
+```bash
+# Ignore the "already exists" error on re-runs
+docker compose -f docker-compose.dev.yml exec -T postgres \
+  psql -U lumigift -d lumigift -c 'CREATE DATABASE lumigift_test;'
+
+TEST_DATABASE_URL=postgresql://lumigift:lumigift_dev_password@localhost:5432/lumigift_test \
+  npm run db:seed:test
+```
+
+Always set `TEST_DATABASE_URL` explicitly. The seed script's built-in default uses password `lumigift`, which does not match the dev container. The seed creates its own minimal tables (`IF NOT EXISTS`) and only touches rows whose IDs start with `seed-`, so it is safe to re-run.
 
 ---
 
 ## Running Tests
 
-Run the full suite before opening a PR:
+Run the full suite before opening a PR. The contract steps need Rust and the Stellar CLI (see [Prerequisites](#prerequisites)); run `rustup target add wasm32-unknown-unknown` once first.
 
 ```bash
-npm run lint          # ESLint
-npm run type-check    # TypeScript check
-npm test              # Jest unit tests
-npm run contract:build  # Build Soroban WASM
-npm run contract:test   # Run Rust contract tests
+npm run lint                                   # ESLint
+npm run type-check                             # TypeScript check
+npm test                                       # Jest unit tests
+npm test -- --testPathPattern="integration"    # Integration tests (needs the seeded lumigift_test DB)
+npm run contract:build                         # Build Soroban WASM
+npm run contract:test                          # Rust contract tests (cargo test --locked)
 ```
 
-CI runs the same commands (see `.github/workflows/ci.yml`). A PR cannot be merged until all of them pass.
+CI runs the same commands (see `.github/workflows/ci.yml`). A PR cannot be merged until all of them pass. CI's integration job uses `TEST_DATABASE_URL=postgresql://lumigift:lumigift@localhost:5432/lumigift_test`, so it does not need the dev container's password.
 
 ---
 
 ## Architecture Overview
 
-Lumigift is a Next.js application backed by a Soroban smart contract on Stellar. The full diagram and component responsibilities are documented in [`docs/architecture.md`](docs/architecture.md).
+Lumigift is a Next.js application backed by a Soroban smart contract on Stellar. The full diagram and component responsibilities are documented in [`docs/architecture.md`](docs/architecture.md). The gift state machine (every status, transition, and edge case) is documented in [`docs/architecture/gift-lifecycle.md`](docs/architecture/gift-lifecycle.md).
 
 At a high level:
 
@@ -197,6 +257,75 @@ npm run contract:build  # Build Soroban WASM
 npm run contract:test   # Run Rust contract tests
 ```
 
+### npm Scripts Reference
+
+Every script in `package.json`. Tools marked *external* must be installed separately.
+
+**Testing and quality**
+
+- `dev`: start the Next.js dev server on port 3000
+- `build`: production build (`next build`)
+- `start`: serve the production build (`next start`)
+- `lint`: ESLint over the project
+- `lint:fix`: ESLint with auto-fix
+- `type-check`: TypeScript check (`tsc --noEmit`)
+- `format`: Prettier, writes changes to every file in the repo
+- `format:check`: Prettier, check only (used in CI)
+- `test`: Jest unit tests
+- `test:watch`: Jest in watch mode
+- `test:coverage`: Jest with a coverage report
+- `mutation`: Stryker mutation testing
+- `e2e`: Playwright end-to-end tests
+- `test:visual`: Playwright visual regression tests
+- `test:visual:update`: re-record visual regression snapshots (only when a visual change is intended)
+
+**Database and seeds**
+
+- `db:seed:test`: seed the test database at `TEST_DATABASE_URL`. See [Test database seed](#test-database-seed)
+- `db:seed:staging`: seed a staging database via `scripts/seed-staging.ts`. Not for local use
+
+**Smart contract (Soroban)**
+
+- `contract:build`: build the escrow WASM (`stellar contract build`). Needs the Stellar CLI
+- `contract:test`: Rust contract tests (`cargo test --locked` in `contracts/`)
+- `contract:audit`: `cargo audit --deny warnings` on the contracts
+- `contract:deploy`: deploy the escrow contract. Set `STELLAR_NETWORK=testnet`, then copy the printed ID into `STELLAR_ESCROW_CONTRACT_ID`
+- `contract:smoke`: smoke-test a deployed contract (`scripts/smoke-test-contract.ts`)
+- `contract:bindings`: build the contract, then generate TypeScript bindings
+
+**Docker**
+
+- `docker:up:dev`: start the dev stack (`docker-compose.dev.yml`): app, Postgres, Redis
+- `docker:up`: start the production-style stack from `docker-compose.yml`. Needs managed secrets. Do not use locally
+- `docker:down`: `docker-compose down` on the root (production) file. To stop the dev stack, use `docker compose -f docker-compose.dev.yml down`
+- `docker:build`: build images for the root compose file
+- `docker:logs`: follow logs for the root compose file
+- `docker:check`: Docker security check (`scripts/docker-security-check.sh`)
+- `docker:lint`: Hadolint on `Dockerfile` and `Dockerfile.dev` (*external*: `hadolint`)
+- `docker:lint:ci`: Hadolint, failing on warnings (CI setting) (*external*: `hadolint`)
+- `docker:scan`: Trivy scan of `lumigift-app:latest` (*external*: `trivy`)
+- `docker:sbom`: generate SBOMs for `lumigift-app:latest` (*external*: `syft`)
+
+**Security and compliance**
+
+- `secrets:validate`: validate production secrets (`scripts/validate-production-secrets.ts`)
+- `security:validate`: validate security exception entries (`scripts/validate-security-exceptions.ts`)
+- `security:scan`: run all security scans (`scripts/run-all-scans.ts`)
+- `security:scan:npm`: `npm audit` at critical level
+- `security:scan:cargo`: `cargo audit` on the contracts
+- `security:scan:terraform`: Trivy config scan of `infra/terraform` (*external*: `trivy`)
+- `security:scan:docker`: Trivy scan of the `lumigift-app:latest` image (*external*: `trivy`)
+- `license:check`: fail if production dependencies use GPL, AGPL or LGPL licences
+
+**Storybook (currently broken)**
+
+- `storybook`: Storybook dev server on port 6006. Fails as-is because Storybook is not in `devDependencies`
+- `storybook:build`: build Storybook. Fails for the same reason
+
+**Lifecycle**
+
+- `prepare`: runs automatically after `npm install` to set up the Husky git hooks
+
 ### Secret scanning
 
 The pre-commit hook runs [gitleaks](https://github.com/gitleaks/gitleaks) on staged files before every commit. If it finds a potential secret, the commit is blocked and the match is shown (value redacted).
@@ -211,6 +340,13 @@ regexes = ["the-matching-pattern"]
 ```
 
 Never disable the hook entirely or use `--no-verify` to bypass it. If you believe the detection is wrong, open an issue or update the allowlist instead.
+
+**Policy:**
+
+- **Pre-commit** blocks the commit if gitleaks is missing or finds a match.
+- **CI** (`ci.yml`, `secret-scan` job) runs gitleaks over every PR's commit range and on pushes to `main`/`develop`. A failing scan must block merge. This requires the `Secret Scan (gitleaks)` check to be marked as required in branch protection for `main`.
+- **Allowlist changes** in `.gitleaks.toml` are reviewed as security-sensitive changes. Each entry needs a description of why the value is not a secret, and a path or regex scoped as narrowly as possible.
+- **If a real secret is committed** (even if it was never pushed, assume it is compromised): rotate it at the provider immediately, then remove it from history. Do not rely on deleting it in a later commit.
 
 **To run the scan manually** against all staged changes:
 
@@ -245,6 +381,33 @@ gitleaks detect --config=.gitleaks.toml --redact
 - **Connection refused.** If you see `ECONNREFUSED 127.0.0.1:6379`, Redis isn't running. Start it with `docker compose up -d redis` or `redis-server`.
 - **Stale keys between runs.** Rate-limit and OTP keys persist across restarts. Flush with `docker compose exec redis redis-cli FLUSHALL` when testing auth flows.
 - **Port conflicts.** If you already run Redis locally, either stop it or change the published port in `docker-compose.yml` and update `REDIS_URL`.
+
+---
+
+## Troubleshooting Setup Failures
+
+The five failures new contributors hit most often. For the full list, see [`docs/troubleshooting.md`](docs/troubleshooting.md) and [`docs/local-dev-setup.md`](docs/local-dev-setup.md).
+
+### 1. `docker compose up` fails with "must be supplied from managed secret store"
+
+You started the production file. Use `npm run docker:up:dev` instead. The dev file has safe placeholder defaults.
+
+### 2. Docker commands fail, or a port is already in use (3000, 5432, 6379)
+
+- `docker info` failing means the daemon is not running. Start Docker Desktop, or on WSL 2 enable its WSL integration.
+- To find what holds a port: `lsof -nP -iTCP:5432 -sTCP:LISTEN` (swap in 6379 or 3000). Stop that process, or change the host port in `docker-compose.dev.yml` and the matching URL in `.env.local`.
+
+### 3. `ECONNREFUSED 127.0.0.1:5432`, or `database "lumigift_test" does not exist`
+
+Postgres is not running or not yet healthy. Run `docker compose -f docker-compose.dev.yml ps` and wait for `healthy`. If the error comes from seeding or integration tests, create the database first: see [Test database seed](#test-database-seed).
+
+### 4. `ECONNREFUSED 127.0.0.1:6379` (Redis)
+
+The Redis container is not running. Start it with `docker compose -f docker-compose.dev.yml up -d redis`. OTP and rate-limit keys persist between runs. To clear them in development only: `docker compose -f docker-compose.dev.yml exec redis redis-cli FLUSHALL`.
+
+### 5. Stellar `op_no_trust`, `tx_insufficient_balance`, or a missing account
+
+Your testnet account is unfunded, has no USDC trustline, or the testnet was reset. Follow [`docs/local-dev-setup.md` §4](docs/local-dev-setup.md#4-create-a-stellar-testnet-account) to fund the account and add the trustline. If the testnet was reset, redeploy with `npm run contract:deploy` and update `STELLAR_ESCROW_CONTRACT_ID` in `.env.local`.
 
 ---
 
@@ -409,6 +572,23 @@ Both `main` and `develop` are protected branches. The rules below are enforced v
 - **1 approval on `main`** — production code gets a second pair of eyes before it ships.
 - **Force-push disabled** — prevents rewriting shared history and breaking other contributors' local branches.
 - **Deletion disabled on `main`** — the production branch cannot be accidentally removed.
+
+---
+
+## Dependency Updates
+
+Dependabot (`.github/dependabot.yml`) opens routine update PRs weekly for npm, Cargo (`contracts/`), GitHub Actions, and Terraform (`infra/terraform/`).
+
+| Update type | Behaviour |
+| ----------- | --------- |
+| Patch (`x.y.Z`) — npm or Cargo | PR opens and is auto-merged (squash) once the required CI checks pass (`.github/workflows/dependabot-auto-merge.yml`) |
+| Minor or major — any ecosystem | PR opens and waits for human review; never auto-merged |
+| Patch — GitHub Actions or Terraform | PR opens for human review; never auto-merged |
+| Security advisory (any semver level) | Dependabot security update PR opens immediately, outside the weekly schedule. It is reviewed by a human and is not auto-merged unless it is a patch update to npm or Cargo |
+
+Auto-merge depends on branch protection on `main`. The required checks (`lint-and-type-check`, `test`, `build`, `contract-test`, `contract-build`) must be configured there, or `gh pr merge --auto` will merge without waiting for CI. Maintainers should verify this setting after any change to branch protection.
+
+If a Dependabot PR is blocked, fix the failing check on the PR branch or close the PR and let the next scheduled run reopen it. Do not add `--no-verify` or skip CI to force a merge.
 
 ---
 

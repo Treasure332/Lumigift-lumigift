@@ -7,6 +7,7 @@ import { useSession } from "next-auth/react";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
 import { GiftStatusBadge } from "@/components/ui/GiftStatusBadge";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { useCsrf } from "@/hooks/useCsrf";
 import { formatNGN } from "@/lib/currency";
 import { formatUnlockDate } from "@/lib/dateFormat";
@@ -25,6 +26,14 @@ const CLAIM_TOKEN_STORAGE_KEY = "lumigift:claimToken";
  * shown. The copy never states whether a gift exists before verification.
  */
 export default function ClaimDiscoveryPage() {
+  return (
+    <ErrorBoundary context={{ route: "/claim" }}>
+      <ClaimDiscoveryContent />
+    </ErrorBoundary>
+  );
+}
+
+function ClaimDiscoveryContent() {
   const { csrfFetch } = useCsrf();
   const [step, setStep] = useState<Step>("phone");
   const [phone, setPhone] = useState("");

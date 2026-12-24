@@ -1,6 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Inter } from "next/font/google";
-import { headers } from "next/headers";
+import { cookies, headers } from "next/headers";
 import Script from "next/script";
 import "@/styles/globals.css";
 import "@/styles/components.css";
@@ -51,9 +51,17 @@ export const viewport: Viewport = {
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const nonce = (await headers()).get("x-nonce") ?? undefined;
+  // Theme cookie is written by ThemeToggle; rendering it here avoids a flash of the wrong theme.
+  const cookieTheme = (await cookies()).get("theme")?.value;
+  const ssrTheme = cookieTheme === "dark" || cookieTheme === "light" ? cookieTheme : undefined;
 
   return (
-    <html lang="en" className={inter.variable} suppressHydrationWarning>
+    <html
+      lang="en"
+      className={inter.variable}
+      data-theme={ssrTheme}
+      suppressHydrationWarning
+    >
       <head>
         {/* Propagate the per-request nonce to Next.js Script components so
             their inline bootstrapping scripts satisfy the strict CSP. */}
