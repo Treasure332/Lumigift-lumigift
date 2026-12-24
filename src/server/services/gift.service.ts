@@ -39,6 +39,32 @@ import { getExchangeRate, lockExchangeRate } from "@/server/services/exchange-ra
 import { recordPaymentCurrency } from "./gift.db";
 
 /**
+ * Thrown when the exchange-rate feed is unavailable and no cached rate within
+ * the acceptable staleness window can be served (issue #654). Callers should
+ * map this to an HTTP `503 Service Unavailable` response.
+ */
+export class ExchangeRateUnavailableError extends Error {
+  public readonly statusCode = 503;
+
+  constructor(message = "Exchange rate is temporarily unavailable. Please try again shortly.") {
+    super(message);
+    this.name = "ExchangeRateUnavailableError";
+  }
+}
+
+/**
+ * Normalises any exchange-rate failure (circuit open, stale cache, missing
+ * cache, network error) into an {@link ExchangeRateUnavailableError} so the
+ * API layer can consistently return `503 Service Unavailable`.
+ */
+function toExchangeRateUnavailableError(err: unknown): ExchangeRateUnavailableError {
+  if (err instanceof ExchangeRateUnavailableError) return err;
+  const detail = err instanceof Error ? err.message : String(err);
+  console.error("[gift] exchange rate unavailable:", detail);
+  return new ExchangeRateUnavailableError();
+}
+
+/**
  * Approximate USD cross-rates used to convert the live NGN/USD rate into
  * GBP/EUR for Stripe. These are refreshed independently of the NGN/USDC feed
  * since Stripe settles in the destination currency, not USDC. Issue #527.
@@ -159,7 +185,12 @@ export async function createGift(
   }
 
   const id = randomUUID();
-  const amountUsdc = await ngnToUsdc(input.amountNgn);
+  let amountUsdc: string;
+  try {
+    amountUsdc = await ngnToUsdc(input.amountNgn);
+  } catch (err: unknown) {
+    throw toExchangeRateUnavailableError(err);
+  }
   const paymentReference = `lumigift_${id}`;
 
   // Sanitize message content to prevent stored XSS
@@ -189,7 +220,11 @@ export async function createGift(
   incrementFunnelCounter("gifts_created");
 
   // Lock the exchange rate for slippage protection (expires in 5 minutes)
-  await lockExchangeRate(id);
+  try {
+    await lockExchangeRate(id);
+  } catch (err: unknown) {
+    throw toExchangeRateUnavailableError(err);
+  }
 
   // Create audit log for gift creation
   await createAuditLog({
@@ -269,7 +304,12 @@ export async function createGift(
   // PaymentIntent client secret instead of a hosted checkout URL.
   if (input.paymentProvider === "stripe") {
     const stripeCurrency = input.currency ?? "usd";
-    const stripeAmountMinor = await lockStripeAmount(input.amountNgn, stripeCurrency);
+    let stripeAmountMinor: number;
+    try {
+      stripeAmountMinor = await lockStripeAmount(input.amountNgn, stripeCurrency);
+    } catch (err: unknown) {
+      throw toExchangeRateUnavailableError(err);
+    }
     const intent = await getStripe().paymentIntents.create(
       {
         amount: stripeAmountMinor,
