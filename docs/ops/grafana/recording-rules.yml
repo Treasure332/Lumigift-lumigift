@@ -1,0 +1,63 @@
+# SLO recording rules — see docs/ops/slo-dashboards.md (Error-Budget Burn-Rate Alerting).
+#
+# Burn rate = observed error ratio over the window / error budget ratio.
+# A burn rate of 1 consumes the 30-day budget exactly over 30 days.
+#
+# Budget consumed by a window = burn_rate * window_hours / 720h (30 days).
+#   1h window: 2% of monthly budget  => burn_rate = 0.02 * 720 / 1 = 14.4
+#   6h window: 5% of monthly budget  => burn_rate = 0.05 * 720 / 6 = 6
+#
+# The gift-creation, claim and latency SLIs read metrics that must be emitted
+# by the app (gift_create_requests_total, gift_claim_requests_total). Until they
+# are instrumented these rules return no data and the alerts cannot fire.
+
+groups:
+  - name: slo-recording
+    rules:
+      # Gift creation success rate — target 99.5 % (budget 0.5 %)
+      - record: slo:gift_creation:error_ratio_1h
+        expr: 1 - (sum(rate(gift_create_requests_total{outcome="success"}[1h])) / sum(rate(gift_create_requests_total[1h])))
+      - record: slo:gift_creation:error_ratio_6h
+        expr: 1 - (sum(rate(gift_create_requests_total{outcome="success"}[6h])) / sum(rate(gift_create_requests_total[6h])))
+      - record: slo:gift_creation:burn_rate1h
+        expr: slo:gift_creation:error_ratio_1h / (1 - 0.995)
+      - record: slo:gift_creation:burn_rate6h
+        expr: slo:gift_creation:error_ratio_6h / (1 - 0.995)
+
+      # Claim success rate — target 99 % (budget 1 %)
+      - record: slo:claim:error_ratio_1h
+        expr: 1 - (sum(rate(gift_claim_requests_total{outcome="success"}[1h])) / sum(rate(gift_claim_requests_total[1h])))
+      - record: slo:claim:error_ratio_6h
+        expr: 1 - (sum(rate(gift_claim_requests_total{outcome="success"}[6h])) / sum(rate(gift_claim_requests_total[6h])))
+      - record: slo:claim:burn_rate1h
+        expr: slo:claim:error_ratio_1h / (1 - 0.99)
+      - record: slo:claim:burn_rate6h
+        expr: slo:claim:error_ratio_6h / (1 - 0.99)
+
+      # P99 API latency < 2 s — 99 % of requests must finish within 2 s (budget 1 % slow)
+      - record: slo:latency_p99:slow_ratio_1h
+        expr: 1 - (sum(rate(http_request_duration_seconds_bucket{le="2"}[1h])) / sum(rate(http_request_duration_seconds_count[1h])))
+      - record: slo:latency_p99:slow_ratio_6h
+        expr: 1 - (sum(rate(http_request_duration_seconds_bucket{le="2"}[6h])) / sum(rate(http_request_duration_seconds_count[6h])))
+      - record: slo:latency_p99:burn_rate1h
+        expr: slo:latency_p99:slow_ratio_1h / (1 - 0.99)
+      - record: slo:latency_p99:burn_rate6h
+        expr: slo:latency_p99:slow_ratio_6h / (1 - 0.99)
+
+      # Launch-gate SLOs (availability, payment success) — burn rates use matching windows
+      - record: slo:availability:error_ratio_1h
+        expr: sum(rate(http_requests_total{status=~"5.."}[1h])) / sum(rate(http_requests_total[1h]))
+      - record: slo:availability:error_ratio_6h
+        expr: sum(rate(http_requests_total{status=~"5.."}[6h])) / sum(rate(http_requests_total[6h]))
+      - record: slo:availability:burn_rate1h
+        expr: slo:availability:error_ratio_1h / (1 - 0.999)
+      - record: slo:availability:burn_rate6h
+        expr: slo:availability:error_ratio_6h / (1 - 0.999)
+      - record: slo:payment_success:error_ratio_1h
+        expr: 1 - (sum(rate(payments_total{status="succeeded"}[1h])) / sum(rate(payments_total[1h])))
+      - record: slo:payment_success:error_ratio_6h
+        expr: 1 - (sum(rate(payments_total{status="succeeded"}[6h])) / sum(rate(payments_total[6h])))
+      - record: slo:payment_success:burn_rate1h
+        expr: slo:payment_success:error_ratio_1h / (1 - 0.995)
+      - record: slo:payment_success:burn_rate6h
+        expr: slo:payment_success:error_ratio_6h / (1 - 0.995)

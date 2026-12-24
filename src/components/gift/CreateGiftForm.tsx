@@ -13,6 +13,7 @@ import { GiftPreviewCard } from "./GiftPreviewCard";
 import { useState } from "react";
 import { useCsrf } from "@/hooks/useCsrf";
 import { formatNGN, ngnFromUsd, usdFromNgn } from "@/lib/currency";
+import { isAmbiguousDstTransition } from "@/lib/dateFormat";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { GiftFlowErrorBoundary } from "./GiftFlowErrorBoundary";
 import styles from "./CreateGiftForm.module.css";
@@ -68,6 +69,28 @@ function isAmbiguousDstTransition(isoString: string): boolean {
   }
 }
 
+/**
+ * Returns true when the given datetime-local string falls within a DST
+ * transition gap — i.e. the wall-clock time is repeated or skipped.
+ * Uses the Intl API to detect offsets before and after the candidate time.
+ */
+function isAmbiguousDstTransition(datetimeLocalStr: string): boolean {
+  if (!datetimeLocalStr) return false;
+  try {
+    const d = new Date(datetimeLocalStr);
+    if (isNaN(d.getTime())) return false;
+    const before = new Date(d.getTime() - 60_000);
+    const after = new Date(d.getTime() + 60_000);
+    const fmt = (dt: Date) =>
+      new Intl.DateTimeFormat("en", { timeZoneName: "short" })
+        .formatToParts(dt)
+        .find((p) => p.type === "timeZoneName")?.value ?? "";
+    return fmt(before) !== fmt(after);
+  } catch {
+    return false;
+  }
+}
+
 export function CreateGiftForm() {
   return (
     <GiftFlowErrorBoundary>
@@ -78,6 +101,7 @@ export function CreateGiftForm() {
 
 function CreateGiftFormContent() {
   const [step, setStep] = useState<Step>("form");
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [usdcEquivalent, setUsdcEquivalent] = useState("…");
@@ -275,7 +299,6 @@ function CreateGiftFormContent() {
 
   const messageLength = (watch("message") ?? "").length;
   const messageRemaining = GIFT_MESSAGE_MAX_LENGTH - messageLength;
-
   if (step === "preview") {
     return (
       <GiftPreview
@@ -407,7 +430,8 @@ function CreateGiftFormContent() {
             <h3>Unregistered Recipient</h3>
             <p>
               The recipient&apos;s phone number is not registered with Lumigift. They will receive
-              an SMS invitation to claim the gift, but must register first.
+              an SMS invitation link and can claim the gift by verifying their phone — no account
+              needed beforehand.
             </p>
             <p>Are you sure you want to proceed?</p>
             <div className={styles.modalActions}>

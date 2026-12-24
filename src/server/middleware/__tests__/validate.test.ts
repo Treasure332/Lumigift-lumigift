@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { z } from "zod";
-import { validateBody } from "../validate";
+import { validateBody, validateQuery } from "../validate";
 
 jest.mock("next/server", () => ({
   NextResponse: {
@@ -56,6 +56,33 @@ describe("validateBody", () => {
     expect(result.success).toBe(false);
     if (!result.success) {
       expect(JSON.stringify(await result.response.json())).not.toContain("private-phone-number");
+    }
+  });
+});
+
+describe("validateQuery", () => {
+  const schema = z.object({ limit: z.coerce.number().int().min(1).default(20) });
+
+  it("parses params and treats empty values as absent", () => {
+    expect(validateQuery(new URLSearchParams("limit=5"), schema)).toEqual({
+      success: true,
+      data: { limit: 5 },
+    });
+    expect(validateQuery(new URLSearchParams("limit="), schema)).toEqual({
+      success: true,
+      data: { limit: 20 },
+    });
+  });
+
+  it("returns field-level errors with status 400", async () => {
+    const result = validateQuery(new URLSearchParams("limit=abc"), schema);
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.response.status).toBe(400);
+      expect(await result.response.json()).toMatchObject({
+        code: "VALIDATION_ERROR",
+        fieldErrors: { limit: expect.any(String) },
+      });
     }
   });
 });

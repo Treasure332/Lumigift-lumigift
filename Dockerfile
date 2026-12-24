@@ -52,26 +52,32 @@ ENV NODE_ENV=production \
     PORT=3000
 
 # Install dumb-init for proper signal handling (SIGTERM/SIGINT) and zombie process reaping
-# Pin exact version (DL3008) and clean apk cache to minimize attack surface
+# Pin exact version (DL3008) and clean apk cache to minimize attack surface.
+# The base image ships a `node` user/group on UID/GID 1000, so remove it first and
+# give that ID to the dedicated `lumigift` account. npm/npx/corepack/yarn are build
+# tooling the runtime never invokes (`node server.js` only), so strip them to shrink
+# the CVE surface. App directories are pre-created here so ownership is correct
+# before the COPY instructions below.
 RUN apk add --no-cache "dumb-init=1.2.5-r3" && \
-    rm -rf /var/cache/apk/* /tmp/*
-
-# Create dedicated unprivileged system group and user
-RUN addgroup --system --gid 1001 nodejs && \
-    adduser --system --uid 1001 -G nodejs nextjs
-
-# Pre-create app directory structure with correct ownership
-RUN mkdir -p /app/.next /app/public /app/migrations && \
-    chown -R nextjs:nodejs /app
+    rm -rf /var/cache/apk/* /tmp/* && \
+    deluser node && \
+    delgroup node && \
+    addgroup --system --gid 1000 lumigift && \
+    adduser --system --uid 1000 -G lumigift lumigift && \
+    rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+           /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+           /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn* && \
+    mkdir -p /app/.next/cache /app/public /app/migrations && \
+    chown -R lumigift:lumigift /app
 
 # Copy only minimal standalone artifacts with non-root ownership (prevents extra chown layer)
-COPY --from=builder --chown=nextjs:nodejs /app/public ./public
-COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
-COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
-COPY --from=builder --chown=nextjs:nodejs /app/migrations ./migrations
+COPY --from=builder --chown=lumigift:lumigift /app/public ./public
+COPY --from=builder --chown=lumigift:lumigift /app/.next/standalone ./
+COPY --from=builder --chown=lumigift:lumigift /app/.next/static ./.next/static
+COPY --from=builder --chown=lumigift:lumigift /app/migrations ./migrations
 
-# Switch to unprivileged non-root user
-USER nextjs:nodejs
+# Switch to unprivileged non-root user (UID 1000)
+USER lumigift:lumigift
 
 # Expose application port
 EXPOSE 3000

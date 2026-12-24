@@ -191,34 +191,17 @@ Use this to restore a `pg_dump` file to any PostgreSQL instance.
 
 Restore procedures must be tested **monthly** against a staging environment. This is a launch gate C-5 requirement: at least one successful restore drill must be completed and documented before launch, and repeated every month thereafter.
 
-**Schedule:** first Monday of each month at 10:00 UTC.
+**Schedule:** first Monday of each month at 03:00 UTC (`backup.yml`, `restore-drill` job).
 
-The drill is scheduled as a GitHub Actions workflow (`.github/workflows/restore-drill.yml`) using a cron trigger:
+The drill runs automatically as the `restore-drill` job in `.github/workflows/backup.yml`, on the cron `0 3 1-7 * 1` (first Monday of the month, 03:00 UTC), or on demand via `workflow_dispatch` with `restore_drill=true`. It restores the latest `pg_dump` from S3 into an ephemeral Postgres container and:
 
-```yaml
-name: Monthly restore drill
-on:
-  schedule:
-    - cron: "0 10 1-7 * 1"   # first Monday of the month, 10:00 UTC
-  workflow_dispatch: {}       # allow manual runs
-jobs:
-  remind:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Open drill issue
-        uses: actions/github-script@v7
-        with:
-          script: |
-            await github.rest.issues.create({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              title: `Restore drill — ${new Date().toISOString().slice(0, 7)}`,
-              body: "Run the monthly restore drill per docs/ops/database-backup.md and record the result in the results table.",
-              labels: ["devops", "reliability"],
-            });
-```
+- verifies the downloaded dump's SHA-256 against the checksum stored in S3 object metadata at upload,
+- checks row counts on `gifts` and `users`,
+- fails if the restore exceeds the RTO target.
 
-The workflow opens a tracking issue on the first Monday of each month; the on-call engineer performs the drill and records the outcome below.
+Any failure publishes to the `BACKUP_SNS_TOPIC_ARN` topic (PagerDuty). The on-call engineer records the outcome below.
+
+**RPO note:** the drill exercises the `pg_dump` path, whose RPO is up to 24 hours (daily dump). The ≤ 1 hour RPO comes from RDS PITR (continuous WAL), which the CI drill does not exercise. PITR RPO is verified only by the manual drill steps below.
 
 **Drill steps:**
 
@@ -321,5 +304,5 @@ The backup script (`lumigift-backup.sh`) uses `set -euo pipefail` — any failur
 | List S3 backups                | `aws s3 ls s3://lumigift-backups/postgres/`                                                                           |
 | Check backup retention setting | AWS Console → RDS → lumigift-prod → Maintenance & backups                                                             |
 | Terraform resource             | `infra/terraform/main.tf` → `aws_db_instance.postgres`                                                                |
-| Run a restore drill            | See "Monthly restore drill" above; scheduled via `.github/workflows/restore-drill.yml`                                |
+| Run a restore drill            | See "Monthly restore drill" above; runs as `restore-drill` job in `.github/workflows/backup.yml`                      |
 | Backup failure alerts          | SNS topic `lumigift-db-backup-alerts` → PagerDuty                                                                     |

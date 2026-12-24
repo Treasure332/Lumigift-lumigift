@@ -14,7 +14,7 @@ export const POST = withErrorHandler(
     const session = await getServerSession(authOptions);
     if (!session?.user) {
       return NextResponse.json<ApiResponse<never>>(
-        { success: false, error: "Unauthorized" },
+        { success: false, error: "Unauthorized", code: "UNAUTHORIZED" },
         { status: 401 }
       );
     }
@@ -43,7 +43,7 @@ export const POST = withErrorHandler(
     if (!gift) {
       recordClaimFailure(ip, userId, giftId);
       return NextResponse.json<ApiResponse<never>>(
-        { success: false, error: "Gift not found" },
+        { success: false, error: "Gift not found", code: "GIFT_NOT_FOUND" },
         { status: 404 }
       );
     }
@@ -64,21 +64,26 @@ export const POST = withErrorHandler(
     }
     // ─────────────────────────────────────────────────────────────────────────
 
-    // Check if there's an invitation for this gift and recipient
-    const invitation = await getInvitationByPhoneAndGift(phone, giftId);
-    if (invitation) {
-      // Invitation exists for this gift and recipient
-      if (invitation.status !== "accepted") {
-        return NextResponse.json<ApiResponse<never>>(
-          {
-            success: false,
-            error: "You must complete registration via the invitation to claim this gift",
-          },
-          { status: 403 }
-        );
+    // ── Invitation association (issue #723) ────────────────────────────────────
+    // If the claimant's phone matches an outstanding invitation for this gift,
+    // accept it (association with the existing account) and consume it together
+    // with this successful claim.
+    if (phone) {
+      const invitation = await getInvitationByPhoneAndGift(phone, giftId);
+      if (invitation) {
+        // Invitation exists for this gift and recipient
+        if (invitation.status !== "accepted") {
+          return NextResponse.json<ApiResponse<never>>(
+            {
+              success: false,
+              error: "You must complete registration via the invitation to claim this gift",
+            },
+            { status: 403 }
+          );
+        }
+        // Mark invitation as claimed
+        await claimInvitation(invitation.id);
       }
-      // Mark invitation as claimed
-      await claimInvitation(invitation.id);
     }
 
     try {

@@ -37,6 +37,11 @@ function collectPactFiles(dir: string): string[] {
     .readdirSync(dir, { withFileTypes: true })
     .flatMap((entry) => {
       const fullPath = path.join(dir, entry.name);
+      // pacts/webhooks/ holds Paystack/Stripe consumer contracts. Those
+      // providers are not LumigiftAPI, so they must not be verified here.
+      if (entry.isDirectory() && entry.name === "webhooks") {
+        return [];
+      }
       if (entry.isDirectory()) {
         return collectPactFiles(fullPath);
       }

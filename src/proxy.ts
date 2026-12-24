@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { applySecurityHeaders } from "@/lib/security-headers";
 
 // Matches /api/* but NOT /api/v1/* and NOT /api/auth/[...nextauth]
 const UNVERSIONED_API = /^\/api\/(?!v\d+\/)(.+)$/;
@@ -45,7 +46,7 @@ export function proxy(req: NextRequest) {
     const res = NextResponse.redirect(url, { status: 308 });
     res.headers.set("Deprecation", "true");
     res.headers.set("Link", `<${url.pathname}>; rel="successor-version"`);
-    return res;
+    return applySecurityHeaders(res);
   }
 
   // ── CSP nonce ───────────────────────────────────────────────────────────────
@@ -61,6 +62,7 @@ export function proxy(req: NextRequest) {
 
   const res = NextResponse.next({ request: { headers: requestHeaders } });
   res.headers.set("Content-Security-Policy", csp);
+  res.headers.set("X-Frame-Options", "DENY");
   // Reporting API header — tells browsers where to POST CSP violation reports
   // using the modern report-to mechanism (Issue #301).
   res.headers.set(
@@ -73,7 +75,7 @@ export function proxy(req: NextRequest) {
   );
   res.headers.set("x-nonce", nonce);
   res.headers.set("x-correlation-id", correlationId);
-  return res;
+  return applySecurityHeaders(res);
 }
 
 export const config = {

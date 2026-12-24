@@ -63,7 +63,7 @@ if ($userId -eq "0") {
     Write-Host "❌ SECURITY FAILURE: Container is running as root (UID 0)!" -ForegroundColor Red
     $failures++
 } else {
-    Write-Host "✅ Verified non-root user: UID $userId, GID $groupId (nextjs:nodejs)" -ForegroundColor Green
+    Write-Host "✅ Verified non-root user: UID $userId, GID $groupId (lumigift)" -ForegroundColor Green
 }
 
 Write-Host ""

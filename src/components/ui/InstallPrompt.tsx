@@ -1,9 +1,17 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
-import styles from './InstallPrompt.module.css';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 
-interface BeforeInstallPromptEvent extends Event {
+export interface BeforeInstallPromptEvent extends Event {
   readonly platforms: string[];
   readonly userChoice: Promise<{
     outcome: 'accepted' | 'dismissed';
@@ -12,10 +20,9 @@ interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
 }
 
-const VISIT_COUNT_KEY = 'pwa_visit_count';
-const SNOOZE_UNTIL_KEY = 'pwa_install_snooze_until';
-const SNOOZE_DURATION_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
-const MIN_VISITS = 2;
+const DISMISS_UNTIL_KEY = 'pwa_install_dismiss_until';
+const DISMISS_DURATION_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const GIFT_ACTIVITY_KEY = 'pwa_gift_activity';
 
 function trackEvent(name: string, params?: Record<string, unknown>): void {
   try {
@@ -53,19 +60,58 @@ function writeValue(key: string, value: string): void {
   }
 }
 
-export default function InstallPrompt() {
+function readGiftActivity(): boolean {
+  try {
+    return window.localStorage.getItem(GIFT_ACTIVITY_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function writeGiftActivity(): void {
+  writeValue(GIFT_ACTIVITY_KEY, 'true');
+}
+
+export function markGiftActivity(): void {
+  if (typeof window === 'undefined') return;
+  writeGiftActivity();
+  try {
+    window.dispatchEvent(new Event('pwa-gift-activity'));
+  } catch {
+    // Ignore dispatch errors.
+  }
+}
+
+export interface InstallPromptContextValue {
+  /** True when the browser has provided a deferred install prompt. */
+  canInstall: boolean;
+  /** True when the user has sent or claimed at least one gift. */
+  hasGiftActivity: boolean;
+  /** True when the user dismissed the prompt within the last 30 days. */
+  isDismissed: boolean;
+  /** Trigger the native install prompt. Resolves to the user's choice. */
+  promptInstall: () => Promise<'accepted' | 'dismissed' | 'unavailable'>;
+  /** Dismiss the prompt for 30 days. */
+  dismissInstall: () => void;
+}
+
+const InstallPromptContext = createContext<InstallPromptContextValue | null>(
+  null,
+);
+
+export function InstallPromptProvider({ children }: { children: ReactNode }) {
   const [deferredPrompt, setDeferredPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
-  const [visible, setVisible] = useState(false);
-  const [installing, setInstalling] = useState(false);
+  const [hasGiftActivity, setHasGiftActivity] = useState(false);
+  const [isDismissed, setIsDismissed] = useState(false);
   const deferredRef = useRef<BeforeInstallPromptEvent | null>(null);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    // Increment visit counter once per mount.
-    const visits = readNumber(VISIT_COUNT_KEY) + 1;
-    writeValue(VISIT_COUNT_KEY, String(visits));
+    setHasGiftActivity(readGiftActivity());
+    const dismissUntil = readNumber(DISMISS_UNTIL_KEY);
+    setIsDismissed(dismissUntil > Date.now());
 
     const handleBeforeInstallPrompt = (event: Event) => {
       event.preventDefault();
@@ -78,11 +124,15 @@ export default function InstallPrompt() {
       trackEvent('pwa_install', { outcome: 'installed' });
       deferredRef.current = null;
       setDeferredPrompt(null);
-      setVisible(false);
+    };
+
+    const handleGiftActivity = () => {
+      setHasGiftActivity(readGiftActivity());
     };
 
     window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
     window.addEventListener('appinstalled', handleAppInstalled);
+    window.addEventListener('pwa-gift-activity', handleGiftActivity);
 
     return () => {
       window.removeEventListener(
@@ -90,26 +140,14 @@ export default function InstallPrompt() {
         handleBeforeInstallPrompt,
       );
       window.removeEventListener('appinstalled', handleAppInstalled);
+      window.removeEventListener('pwa-gift-activity', handleGiftActivity);
     };
   }, []);
 
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-
-    const visits = readNumber(VISIT_COUNT_KEY);
-    const snoozeUntil = readNumber(SNOOZE_UNTIL_KEY);
-    const snoozed = snoozeUntil > Date.now();
-
-    if (deferredPrompt && visits >= MIN_VISITS && !snoozed) {
-      setVisible(true);
-    }
-  }, [deferredPrompt]);
-
-  const handleInstall = useCallback(async () => {
+  const promptInstall = useCallback(async () => {
     const promptEvent = deferredRef.current;
-    if (!promptEvent) return;
+    if (!promptEvent) return 'unavailable' as const;
 
-    setInstalling(true);
     try {
       await promptEvent.prompt();
       const choice = await promptEvent.userChoice;
@@ -117,55 +155,49 @@ export default function InstallPrompt() {
         outcome: choice.outcome,
         platform: choice.platform,
       });
+      return choice.outcome;
     } catch {
       trackEvent('pwa_install', { outcome: 'error' });
+      return 'dismissed' as const;
     } finally {
       deferredRef.current = null;
       setDeferredPrompt(null);
-      setVisible(false);
-      setInstalling(false);
     }
   }, []);
 
-  const handleDismiss = useCallback(() => {
-    writeValue(SNOOZE_UNTIL_KEY, String(Date.now() + SNOOZE_DURATION_MS));
+  const dismissInstall = useCallback(() => {
+    writeValue(DISMISS_UNTIL_KEY, String(Date.now() + DISMISS_DURATION_MS));
     trackEvent('pwa_install_dismissed');
-    setVisible(false);
+    setIsDismissed(true);
   }, []);
 
-  if (!visible) return null;
+  const value = useMemo<InstallPromptContextValue>(
+    () => ({
+      canInstall: deferredPrompt !== null,
+      hasGiftActivity,
+      isDismissed,
+      promptInstall,
+      dismissInstall,
+    }),
+    [deferredPrompt, hasGiftActivity, isDismissed, promptInstall, dismissInstall],
+  );
 
   return (
-    <div className={styles.banner} role="dialog" aria-label="Install app">
-      <div className={styles.content}>
-        <span className={styles.icon} aria-hidden="true">
-          📲
-        </span>
-        <div className={styles.text}>
-          <p className={styles.title}>Add to Home Screen</p>
-          <p className={styles.description}>
-            Install our app for a faster, offline-ready experience.
-          </p>
-        </div>
-      </div>
-      <div className={styles.actions}>
-        <button
-          type="button"
-          className={styles.installButton}
-          onClick={handleInstall}
-          disabled={installing}
-        >
-          {installing ? 'Installing…' : 'Add to Home Screen'}
-        </button>
-        <button
-          type="button"
-          className={styles.dismissButton}
-          onClick={handleDismiss}
-          aria-label="Dismiss install prompt"
-        >
-          Not now
-        </button>
-      </div>
-    </div>
+    <InstallPromptContext.Provider value={value}>
+      {children}
+    </InstallPromptContext.Provider>
   );
 }
+
+export function useInstallPrompt(): InstallPromptContextValue {
+  const ctx = useContext(InstallPromptContext);
+  if (!ctx) {
+    throw new Error(
+      'useInstallPrompt must be used within an InstallPromptProvider',
+    );
+  }
+  return ctx;
+}
+</｜｜DSML｜｜ parameter>
+</｜｜DSML｜｜ invoke>
+</｜｜DSML｜｜ calls>

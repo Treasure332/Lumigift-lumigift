@@ -6,7 +6,7 @@
  *
  * Query params:
  *   cursor — opaque pagination cursor from a previous response's `nextCursor`
- *   limit  — items per page (default: 20, max: 50)
+ *   limit  — items per page (default: 25, max: 100)
  *   status — optional filter by gift status
  *
  * Response includes `nextCursor` (null when there are no further pages) and
@@ -19,32 +19,24 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { withAuth, withErrorHandler } from "@/server/middleware";
+import { withAuth, withErrorHandler, validateQuery } from "@/server/middleware";
 import { setPrivateNoStore } from "@/lib/cache";
 import {
   getTransactionHistoryByCursor,
   type CursorTransactionPage,
 } from "@/server/services/transaction-history.service";
+import { transactionsQuerySchema } from "@/types/schemas";
 import type { ApiResponse } from "@/types";
-
-const MAX_LIMIT = 50;
-const DEFAULT_LIMIT = 20;
 
 export const GET = withErrorHandler(
   withAuth(async (req: NextRequest) => {
     const session = await getServerSession(authOptions);
     const userId = (session!.user as { id: string }).id;
 
-    const { searchParams } = req.nextUrl;
+    const query = validateQuery(req.nextUrl.searchParams, transactionsQuerySchema);
+    if (!query.success) return query.response;
 
-    const cursor = searchParams.get("cursor") ?? undefined;
-    const rawLimit = parseInt(searchParams.get("limit") ?? "", 10);
-    const limit = Number.isFinite(rawLimit) && rawLimit > 0
-      ? Math.min(MAX_LIMIT, rawLimit)
-      : DEFAULT_LIMIT;
-    const status = searchParams.get("status") ?? undefined;
-
-    const result = await getTransactionHistoryByCursor(userId, { cursor, limit, status });
+    const result = await getTransactionHistoryByCursor(userId, query.data);
 
     // User-specific transaction data must never be cached in shared caches
     return setPrivateNoStore(
