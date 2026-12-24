@@ -27,6 +27,11 @@ Specifically:
 
 1. **Account type column.** Add an `account_type` column to the `users` table (values: `personal`, `business`). Business users are otherwise normal users and share the same authentication, wallet, and gifting primitives. See `migrations/0009_business_accounts.sql`.
 
+   Business onboarding is reviewed through `business_account_applications`
+   (`migrations/0012_business_account_applications.sql`). Submission assigns the
+   `business` role, while approval promotes `account_type` to `business`.
+   Bulk gifting requires an approved application.
+
 2. **Bulk CSV upload.** Business users can upload a CSV of recipients (up to **500 recipients per order**). The CSV is validated (format, phone numbers, amounts, duplicates) before an order is created. Validation and orchestration live in `src/server/services/business.service.ts`.
 
 3. **Single Paystack charge per order.** A bulk order is charged **once** via Paystack for the aggregate amount, rather than charging per recipient. This keeps reconciliation simple and reduces Paystack transaction fees and failure surface.
@@ -62,4 +67,5 @@ Specifically:
 
 - `src/server/services/business.service.ts` — bulk order orchestration and CSV validation.
 - `migrations/0009_business_accounts.sql` — `account_type` column and related schema.
+- `migrations/0012_business_account_applications.sql` — onboarding application and approval workflow.
 - [ADR-0003: Paystack Integration](./0003-paystack-integration.md) — payment provider decisions.

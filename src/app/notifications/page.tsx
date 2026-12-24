@@ -8,6 +8,8 @@
  *  - Read / unread visual distinction
  *  - "Mark all as read" action
  *  - "Mark as read" on individual items
+ *  - Load-more pagination
+ *  - 60-second polling for new notifications
  *  - Loading skeleton while fetching
  *  - Empty state when there are no notifications
  *
@@ -36,6 +38,9 @@ interface NotificationsResponse {
   total: number;
 }
 
+const PAGE_SIZE = 20;
+const POLL_INTERVAL_MS = 60_000;
+
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 function formatDate(iso: string): string {
@@ -63,8 +68,8 @@ const TYPE_LABELS: Record<string, string> = {
   system: "System",
 };
 
-function getTypeLabel(type: string): string {
-  return TYPE_LABELS[type] ?? type;
+function getTypeConfig(type: string): { label: string; icon: string } {
+  return TYPE_CONFIG[type] ?? { label: type, icon: "🔔" };
 }
 
 // ─── Page ─────────────────────────────────────────────────────────────────────
@@ -77,37 +82,80 @@ export default function NotificationsPage() {
   const [error, setError] = useState<string | null>(null);
   const [markingAll, setMarkingAll] = useState(false);
   const [markingId, setMarkingId] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+
+  const requestNotifications = useCallback(
+    async (limit = PAGE_SIZE, offset = 0): Promise<NotificationsResponse | null> => {
+      try {
+        const res = await fetch(`/api/v1/notifications?limit=${limit}&offset=${offset}`);
+        const json = (await res.json()) as
+          { success: true; data: NotificationsResponse } | { success: false; error: string };
+
+        if (!json.success) {
+          setError(json.error);
+          return null;
+        }
+
+        setError(null);
+        return json.data;
+      } catch {
+        setError("Failed to load notifications. Please try again.");
+        return null;
+      }
+    },
+    []
+  );
 
   const fetchNotifications = useCallback(async () => {
     setLoading(true);
     setError(null);
-    try {
-      const res = await fetch("/api/v1/notifications");
-      const json = (await res.json()) as
-        | { success: true; data: NotificationsResponse }
-        | { success: false; error: string };
-
-      if (!json.success) {
-        setError(json.error);
-        return;
-      }
-
-      setNotifications(json.data.notifications);
-      setUnreadCount(json.data.unreadCount);
-      setTotal(json.data.total);
-    } catch {
-      setError("Failed to load notifications. Please try again.");
-    } finally {
-      setLoading(false);
+    const data = await requestNotifications();
+    if (data) {
+      setNotifications(data.notifications);
+      setUnreadCount(data.unreadCount);
+      setTotal(data.total);
     }
-  }, []);
+    setLoading(false);
+  }, [requestNotifications]);
 
   useEffect(() => {
     fetchNotifications();
   }, [fetchNotifications]);
 
+  useEffect(() => {
+    const interval = setInterval(async () => {
+      const data = await requestNotifications(Math.max(PAGE_SIZE, notifications.length));
+      if (data) {
+        setNotifications(data.notifications);
+        setUnreadCount(data.unreadCount);
+        setTotal(data.total);
+      }
+    }, POLL_INTERVAL_MS);
+
+    return () => clearInterval(interval);
+  }, [notifications.length, requestNotifications]);
+
+  async function loadMore() {
+    setLoadingMore(true);
+    setError(null);
+    const data = await requestNotifications(PAGE_SIZE, notifications.length);
+    if (data) {
+      setNotifications((prev) => {
+        const knownIds = new Set(prev.map((notification) => notification.id));
+        return [
+          ...prev,
+          ...data.notifications.filter((notification) => !knownIds.has(notification.id)),
+        ];
+      });
+      setUnreadCount(data.unreadCount);
+      setTotal(data.total);
+    }
+    setLoadingMore(false);
+  }
+
   async function markAllRead() {
     setMarkingAll(true);
+    setError(null);
     try {
       const res = await fetch("/api/v1/notifications", {
         method: "PATCH",
@@ -115,18 +163,19 @@ export default function NotificationsPage() {
         body: JSON.stringify({ all: true }),
       });
       const json = (await res.json()) as
-        | { success: true; data: { unreadCount: number } }
-        | { success: false; error: string };
+        { success: true; data: { unreadCount: number } } | { success: false; error: string };
 
-      if (json.success) {
-        setUnreadCount(json.data.unreadCount);
-        setNotifications((prev) =>
-          prev.map((n) => ({ ...n, read_at: n.read_at ?? new Date().toISOString() }))
-        );
+      if (!json.success) {
+        setError(json.error);
+        return;
       }
+
+      setUnreadCount(json.data.unreadCount);
+      setNotifications((prev) =>
+        prev.map((n) => ({ ...n, read_at: n.read_at ?? new Date().toISOString() }))
+      );
     } catch {
-      // Non-fatal — reload to sync
-      fetchNotifications();
+      setError("Failed to mark notifications as read. Please try again.");
     } finally {
       setMarkingAll(false);
     }
@@ -134,6 +183,7 @@ export default function NotificationsPage() {
 
   async function markRead(id: string) {
     setMarkingId(id);
+    setError(null);
     try {
       const res = await fetch("/api/v1/notifications", {
         method: "PATCH",
@@ -141,19 +191,21 @@ export default function NotificationsPage() {
         body: JSON.stringify({ ids: [id] }),
       });
       const json = (await res.json()) as
-        | { success: true; data: { unreadCount: number } }
-        | { success: false; error: string };
+        { success: true; data: { unreadCount: number } } | { success: false; error: string };
 
-      if (json.success) {
-        setUnreadCount(json.data.unreadCount);
-        setNotifications((prev) =>
-          prev.map((n) =>
-            n.id === id ? { ...n, read_at: n.read_at ?? new Date().toISOString() } : n
-          )
-        );
+      if (!json.success) {
+        setError(json.error);
+        return;
       }
+
+      setUnreadCount(json.data.unreadCount);
+      setNotifications((prev) =>
+        prev.map((n) =>
+          n.id === id ? { ...n, read_at: n.read_at ?? new Date().toISOString() } : n
+        )
+      );
     } catch {
-      // Non-fatal
+      setError("Failed to mark the notification as read. Please try again.");
     } finally {
       setMarkingId(null);
     }
@@ -225,37 +277,56 @@ export default function NotificationsPage() {
             >
               {notifications.map((n) => {
                 const isUnread = !n.read_at;
+                const typeConfig = getTypeConfig(n.type);
+                const content = (
+                  <>
+                    <span className={styles.typeIcon} aria-hidden="true">
+                      {typeConfig.icon}
+                    </span>
+                    <span className={styles.itemContent}>
+                      <span className={styles.itemHeader}>
+                        <span className={styles.typeBadge} data-type={n.type}>
+                          {typeConfig.label}
+                        </span>
+                        <span className={styles.readStatus}>{isUnread ? "Unread" : "Read"}</span>
+                        <time
+                          className={styles.timestamp}
+                          dateTime={n.created_at}
+                          title={n.created_at}
+                        >
+                          {formatDate(n.created_at)}
+                        </time>
+                      </span>
+
+                      <span className={styles.message}>{n.message}</span>
+
+                      {isUnread && (
+                        <span className={styles.markReadText}>
+                          {markingId === n.id ? "Marking…" : "Mark as read"}
+                        </span>
+                      )}
+                    </span>
+                  </>
+                );
+
                 return (
                   <li
                     key={n.id}
                     className={`${styles.item} ${isUnread ? styles.unread : styles.read}`}
                   >
-                    <div className={styles.itemHeader}>
-                      <span className={styles.typeBadge} data-type={n.type}>
-                        {getTypeLabel(n.type)}
-                      </span>
-                      <time
-                        className={styles.timestamp}
-                        dateTime={n.created_at}
-                        title={n.created_at}
-                      >
-                        {formatDate(n.created_at)}
-                      </time>
-                    </div>
-
-                    <p className={styles.message}>{n.message}</p>
-
-                    {isUnread && (
+                    {isUnread ? (
                       <button
                         type="button"
-                        className={styles.markReadButton}
+                        className={styles.notificationButton}
                         onClick={() => markRead(n.id)}
                         disabled={markingId === n.id}
                         aria-busy={markingId === n.id}
                         aria-label="Mark this notification as read"
                       >
-                        {markingId === n.id ? "Marking…" : "Mark as read"}
+                        {content}
                       </button>
+                    ) : (
+                      <div className={styles.notificationContent}>{content}</div>
                     )}
                   </li>
                 );
@@ -266,6 +337,18 @@ export default function NotificationsPage() {
               Showing {notifications.length} of {total} notification
               {total !== 1 ? "s" : ""}
             </p>
+
+            {notifications.length < total && (
+              <button
+                type="button"
+                className={styles.loadMoreButton}
+                onClick={loadMore}
+                disabled={loadingMore}
+                aria-busy={loadingMore}
+              >
+                {loadingMore ? "Loading…" : "Load more"}
+              </button>
+            )}
           </>
         )}
       </div>
