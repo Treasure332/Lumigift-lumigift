@@ -6,6 +6,45 @@ import { createAuditLog } from "@/server/services/audit.service";
 import { adminGiftsQuerySchema } from "@/types/schemas";
 import type { ApiResponse, GiftStatus } from "@/types";
 
+const DEFAULT_PAGE_SIZE = 25;
+const MAX_PAGE_SIZE = 100;
+
+/**
+ * Statuses accepted by the admin gifts `status` filter, including the
+ * `scheduler_failed` dead-letter state used by the unlock/expiry schedulers.
+ */
+const ALLOWED_STATUSES: readonly GiftStatus[] = [
+  "pending",
+  "locked",
+  "unlocked",
+  "expired",
+  "cancelled",
+  "scheduler_failed",
+];
+
+/**
+ * Parse a search param as a supported gift status.
+ * Returns `undefined` when the param is absent or not a known status.
+ */
+function parseStatus(value: string | null): GiftStatus | undefined {
+  if (value === null || value.trim() === "") return undefined;
+  const normalized = value.trim() as GiftStatus;
+  return ALLOWED_STATUSES.includes(normalized) ? normalized : undefined;
+}
+
+/**
+ * Parse a search param as a finite positive integer.
+ * Returns `undefined` when the param is absent or invalid.
+ */
+function parsePositiveInt(value: string | null): number | undefined {
+  if (value === null || value.trim() === "") return undefined;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 1) {
+    return undefined;
+  }
+  return parsed;
+}
+
 export const GET = withErrorHandler(async (req: NextRequest) => {
   const auth = await requireAdmin();
   if (auth instanceof NextResponse) return auth;
@@ -21,9 +60,15 @@ export const GET = withErrorHandler(async (req: NextRequest) => {
   const query = validateQuery(req.nextUrl.searchParams, adminGiftsQuerySchema);
   if (!query.success) return query.response;
   const filters = {
-    ...query.data,
-    status: query.data.status as GiftStatus | undefined,
-    limit: query.data.pageSize,
+    search: searchParams.get("search") ?? undefined,
+    status: parseStatus(searchParams.get("status")),
+    from: searchParams.get("from") ?? undefined,
+    to: searchParams.get("to") ?? undefined,
+    cursor,
+    page,
+    pageSize,
+    limit: pageSize,
+    includeDeleted,
   };
 
   const result = adminListGifts(filters);

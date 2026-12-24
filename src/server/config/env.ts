@@ -263,6 +263,11 @@ const envSchema = z.object({
       { message: "REDIS_URL contains an insecure placeholder" }
     ),
 
+  // Exchange Rate
+  // Maximum age (in seconds) of a cached NGN/USDC rate that may still be
+  // served as a stale fallback when the live rate feed is unavailable.
+  EXCHANGE_RATE_MAX_STALE_SECONDS: z.coerce.number().int().positive().default(1800),
+
   // Gift Limits
   GIFT_MIN_AMOUNT_NGN: z.coerce.number().int().positive().default(500),
   GIFT_MAX_AMOUNT_NGN: z.coerce.number().int().positive().default(500000),
