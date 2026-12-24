@@ -15,8 +15,9 @@
  * This scopes keys per-user so one user's key never collides with another's.
  */
 
-import { getRedisClient } from "@/lib/redis";
+import { getRedisClient, RedisUnavailableError } from "@/lib/redis";
 import { serviceLogger } from "@/lib/logger";
+import { incrementMetric } from "@/lib/metrics";
 import { createHash } from "crypto";
 
 const log = serviceLogger("idempotency");
@@ -67,6 +68,69 @@ export type IdempotencyCheckResult =
   | { type: "conflict" }
   | { type: "new"; idempotencyKey: string; payloadHash: string; redisKey: string };
 
+// ─── DB fallback (used when Redis is unavailable) ─────────────────────────────
+
+/**
+ * Minimal DB lookup contract for idempotency records. Implementations are
+ * injected via `setIdempotencyDbLookup` so this module stays decoupled from
+ * the concrete persistence layer.
+ */
+export interface IdempotencyDbLookup {
+  findByIdempotencyKey(
+    userId: string,
+    idempotencyKey: string
+  ): Promise<IdempotencyRecord | null>;
+}
+
+let dbLookup: IdempotencyDbLookup | null = null;
+
+/** Register the DB-backed lookup used when the Redis circuit is open. */
+export function setIdempotencyDbLookup(lookup: IdempotencyDbLookup | null): void {
+  dbLookup = lookup;
+}
+
+/** True when the error indicates Redis is unavailable (circuit open / connection failure). */
+function isRedisUnavailable(err: unknown): boolean {
+  if (err instanceof RedisUnavailableError) return true;
+  const code = (err as { code?: string } | null)?.code;
+  return code === "REDIS_UNAVAILABLE";
+}
+
+/** Record a Redis fallback and return the DB-backed record (or null). */
+async function fallbackToDb(
+  userId: string,
+  idempotencyKey: string,
+  redisKey: string
+): Promise<IdempotencyRecord | null> {
+  incrementMetric("REDIS_UNAVAILABLE");
+  log.warn({ redisKey }, "[idempotency] Redis unavailable — bypassing cache, using DB");
+  if (!dbLookup) return null;
+  try {
+    return await dbLookup.findByIdempotencyKey(userId, idempotencyKey);
+  } catch (err) {
+    log.error({ redisKey, err }, "[idempotency] DB fallback lookup failed");
+    return null;
+  }
+}
+
+/** Evaluate a stored record against the current payload hash. */
+function evaluateRecord(
+  record: IdempotencyRecord,
+  payloadHash: string,
+  redisKey: string
+): IdempotencyCheckResult {
+  if (record.payloadHash !== payloadHash) {
+    log.warn({ redisKey }, "[idempotency] Payload mismatch — conflict");
+    return { type: "conflict" };
+  }
+  log.info({ redisKey }, "[idempotency] Replay — returning cached response");
+  return {
+    type: "replay",
+    status: record.status,
+    body: JSON.parse(record.body),
+  };
+}
+
 /**
  * Check the `Idempotency-Key` header and look up any existing record.
  *
@@ -91,8 +155,20 @@ export async function checkIdempotencyKey(
 
   const redisKey = buildIdempotencyRedisKey(userId, idempotencyKey);
   const payloadHash = hashPayload(payload);
-  const redis = await getRedisClient();
-  const stored = await redis.get(redisKey);
+
+  let stored: string | null = null;
+  let redis: Awaited<ReturnType<typeof getRedisClient>> | null = null;
+  try {
+    redis = await getRedisClient();
+    stored = await redis.get(redisKey);
+  } catch (err) {
+    if (!isRedisUnavailable(err)) throw err;
+    const record = await fallbackToDb(userId, idempotencyKey, redisKey);
+    if (record) {
+      return evaluateRecord(record, payloadHash, redisKey);
+    }
+    return { type: "new", idempotencyKey, payloadHash, redisKey };
+  }
 
   if (stored) {
     let record: IdempotencyRecord;
@@ -101,21 +177,15 @@ export async function checkIdempotencyKey(
     } catch {
       // Corrupted record — treat as new request
       log.warn({ redisKey }, "[idempotency] Corrupted record, treating as new");
-      await redis.del(redisKey);
+      try {
+        await redis?.del(redisKey);
+      } catch (err) {
+        if (!isRedisUnavailable(err)) throw err;
+      }
       return { type: "new", idempotencyKey, payloadHash, redisKey };
     }
 
-    if (record.payloadHash !== payloadHash) {
-      log.warn({ redisKey }, "[idempotency] Payload mismatch — conflict");
-      return { type: "conflict" };
-    }
-
-    log.info({ redisKey }, "[idempotency] Replay — returning cached response");
-    return {
-      type: "replay",
-      status: record.status,
-      body: JSON.parse(record.body),
-    };
+    return evaluateRecord(record, payloadHash, redisKey);
   }
 
   return { type: "new", idempotencyKey, payloadHash, redisKey };
@@ -140,7 +210,16 @@ export async function storeIdempotencyResponse(
     status,
     body: JSON.stringify(body),
   };
-  const redis = await getRedisClient();
-  await redis.set(redisKey, JSON.stringify(record), { EX: IDEMPOTENCY_TTL_SECONDS });
-  log.info({ redisKey }, "[idempotency] Response cached");
+  try {
+    const redis = await getRedisClient();
+    await redis.set(redisKey, JSON.stringify(record), { EX: IDEMPOTENCY_TTL_SECONDS });
+    log.info({ redisKey }, "[idempotency] Response cached");
+  } catch (err) {
+    if (!isRedisUnavailable(err)) throw err;
+    incrementMetric("REDIS_UNAVAILABLE");
+    log.warn(
+      { redisKey },
+      "[idempotency] Redis unavailable — skipping cache write (DB remains source of truth)"
+    );
+  }
 }

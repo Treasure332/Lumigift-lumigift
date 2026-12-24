@@ -91,9 +91,7 @@ describe("JWT Secret Rotation (jwtRotationOptions)", () => {
 
       expect(result).toEqual(mockPayload);
       expect(decode).toHaveBeenCalledTimes(2);
-      expect(decode).toHaveBeenLastCalledWith(
-        expect.objectContaining({ secret: previousSecret })
-      );
+      expect(decode).toHaveBeenLastCalledWith(expect.objectContaining({ secret: previousSecret }));
     });
 
     it("rejects tokens signed with previous secret if older than grace period", async () => {
@@ -112,6 +110,25 @@ describe("JWT Secret Rotation (jwtRotationOptions)", () => {
 
       const result = await jwtRotationOptions.decode({
         token: "token_older_than_grace_period",
+        secret: currentSecret,
+      } as any);
+
+      expect(result).toBeNull();
+    });
+
+    it.each([
+      ["missing", undefined],
+      ["non-integer", 1.5],
+      ["future", Math.ceil((Date.now() + 60_000) / 1000)],
+    ])("rejects previous-secret tokens with a %s iat", async (_description, iat) => {
+      (decode as jest.Mock).mockImplementation(async ({ secret }) => {
+        if (secret === currentSecret) throw new Error("Invalid signature");
+        if (secret === previousSecret) return { sub: "user_old_session", iat };
+        return null;
+      });
+
+      const result = await jwtRotationOptions.decode({
+        token: "token_with_invalid_iat",
         secret: currentSecret,
       } as any);
 

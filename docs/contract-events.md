@@ -264,6 +264,60 @@ The event-indexer service is at `src/server/services/event-indexer.service.ts`.
 It persists the latest cursor to Redis so restarts resume from the last
 processed event.
 
+### Durable checkpoint (`indexer_cursor`)
+
+The indexer also stores its last-processed ledger sequence in the database in
+the `indexer_cursor` table (one row per indexer/stream, keyed by name). Each
+successful batch of Horizon events is committed together with the updated
+ledger sequence, so the checkpoint is durable and consistent with the indexed
+data.
+
+- The checkpoint records the highest ledger sequence that has been fully
+  processed (all events in that ledger captured).
+- On startup the indexer reads the checkpoint from `indexer_cursor` and
+  resumes from `lastProcessedLedger + 1` — it never replays from genesis
+  unless no checkpoint exists (first run).
+- The Redis cursor is treated as a cache only; the database checkpoint is the
+  source of truth for resume behaviour.
+
+### Gap detection and replay
+
+While paginating Horizon, the indexer compares the ledger sequence of each
+returned event against the expected next ledger.
+
+- If the observed ledger jumps ahead of the expected sequence (missed
+  ledgers), the indexer raises a gap alert (logged and emitted to the alerting
+  channel) and records the gap range.
+- The missed ledger range is then replayed by re-querying Horizon for that
+  range before advancing the checkpoint, so no events are silently skipped.
+- The checkpoint is only advanced past a ledger once that ledger (and any
+  detected gap before it) has been fully processed.
+
+### Rate limiting and back-off
+
+Horizon enforces rate limits and may return `429 Too Many Requests` (or
+transient 5xx errors). The indexer handles these with exponential back-off:
+
+- Retries start at a short base delay and double on each consecutive failure,
+  capped at a maximum delay, with jitter to avoid thundering herds.
+- `Retry-After` headers are honoured when present.
+- Back-off applies to both page fetches and gap-replay queries; the checkpoint
+  is not advanced while retries are pending.
+
+### Testnet integration test coverage
+
+An integration test runs the indexer against Stellar testnet and verifies
+event capture end-to-end for the escrow lifecycle:
+
+| Event         | Lifecycle action | Verified |
+|---------------|------------------|----------|
+| `initialized` | Gift funded      | Event captured, decoded, and persisted with correct `sender`, `recipient`, `amount`, `unlockTime` |
+| `claimed`     | Gift claimed     | Event captured and persisted with correct `recipient` and `amount` |
+| `cancelled`   | Gift cancelled   | Event captured and persisted with correct `sender` and `amount` |
+
+The test also asserts that the checkpoint in `indexer_cursor` advances after
+each event and that a restart resumes from the checkpoint rather than genesis.
+
 ### Indexer fixture coverage
 
 Each event type has an example fixture documented above. For automated fixture

@@ -5,6 +5,7 @@ import { useState } from "react";
 import { ToastProvider } from "@/components/ui/ToastContext";
 import { Toaster } from "@/components/ui/Toaster";
 import { SupportWidget } from "@/components/ui/SupportWidget";
+import { InstallPromptProvider } from "@/components/pwa/InstallPromptContext";
 
 export function Providers({ children }: { children: React.ReactNode }) {
   const [client] = useState(
@@ -24,9 +25,11 @@ export function Providers({ children }: { children: React.ReactNode }) {
   return (
     <QueryClientProvider client={client}>
       <ToastProvider>
-        {children}
-        <Toaster />
-        <SupportWidget />
+        <InstallPromptProvider>
+          {children}
+          <Toaster />
+          <SupportWidget />
+        </InstallPromptProvider>
       </ToastProvider>
     </QueryClientProvider>
   );

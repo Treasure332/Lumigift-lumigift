@@ -1,6 +1,6 @@
 import Link from "next/link";
 import type { Metadata } from "next";
-import { FAQSection } from "./components/FAQSection";
+import { FAQSearch } from "./components/FAQSearch";
 import { faqContent } from "./data/faq-content";
 import styles from "./page.module.css";
 
@@ -16,9 +16,34 @@ export const metadata: Metadata = {
   },
 };
 
+function buildFaqJsonLd() {
+  const mainEntity = faqContent.sections.flatMap((section) =>
+    section.items.map((item) => ({
+      "@type": "Question",
+      name: item.question,
+      acceptedAnswer: {
+        "@type": "Answer",
+        text: item.answer,
+      },
+    }))
+  );
+
+  return {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    mainEntity,
+  };
+}
+
 export default function HelpPage() {
+  const faqJsonLd = buildFaqJsonLd();
+
   return (
     <div className={styles.page}>
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(faqJsonLd) }}
+      />
       <div className="container container--content">
         {/* Header */}
         <header className={styles.header}>
@@ -37,9 +62,7 @@ export default function HelpPage() {
 
         {/* FAQ Content */}
         <main className={styles.content}>
-          {faqContent.sections.map((section) => (
-            <FAQSection key={section.id} {...section} />
-          ))}
+          <FAQSearch sections={faqContent.sections} />
         </main>
 
         {/* Footer navigation */}

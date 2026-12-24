@@ -9,33 +9,14 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { z } from "zod";
-import { withErrorHandler } from "@/server/middleware";
+import { withErrorHandler, validateBody } from "@/server/middleware";
 import { cancelAccountDeletion } from "@/server/services/privacy.service";
+import { cancelDeletionSchema } from "@/types/schemas";
 import type { ApiResponse } from "@/types";
 
-const bodySchema = z.object({
-  token: z.string().uuid("Invalid or expired cancellation token"),
-});
-
 export const POST = withErrorHandler(async (req: NextRequest) => {
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json<ApiResponse<never>>(
-      { success: false, error: "Invalid JSON body", code: "VALIDATION_ERROR" },
-      { status: 400 }
-    );
-  }
-
-  const parsed = bodySchema.safeParse(body);
-  if (!parsed.success) {
-    return NextResponse.json<ApiResponse<never>>(
-      { success: false, error: parsed.error.issues[0].message, code: "VALIDATION_ERROR" },
-      { status: 400 }
-    );
-  }
+  const parsed = await validateBody(req, cancelDeletionSchema);
+  if (!parsed.success) return parsed.response;
 
   const result = await cancelAccountDeletion(parsed.data.token);
   if (!result) {

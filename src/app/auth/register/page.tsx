@@ -13,6 +13,7 @@ export default function RegisterPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const invitationToken = searchParams.get("invitation") || "";
+  const referralCode = searchParams.get("ref") || "";
 
   const [step, setStep] = useState<Step>("register");
   const [displayName, setDisplayName] = useState("");
@@ -35,6 +36,9 @@ export default function RegisterPage() {
       };
       if (invitationToken) {
         body.invitationToken = invitationToken;
+      }
+      if (referralCode) {
+        body.referralCode = referralCode;
       }
 
       const res = await csrfFetch("/api/v1/auth/register", {

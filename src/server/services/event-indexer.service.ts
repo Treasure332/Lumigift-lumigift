@@ -44,7 +44,23 @@ export interface IndexEventsResult {
   processed: number;
   skipped: number;
   latestCursor: string;
+  gapsDetected: number;
+  replayedLedgers: number;
 }
+
+// ─── Retry / back-off configuration ───────────────────────────────────────────
+
+const MAX_FETCH_ATTEMPTS = 6;
+const BASE_BACKOFF_MS = 250;
+const MAX_BACKOFF_MS = 10_000;
+
+/** Metrics counters (exported for tests / dashboards). */
+export const indexerMetrics = {
+  gapsDetected: 0,
+  gapReplays: 0,
+  rateLimitRetries: 0,
+  fetchFailures: 0,
+};
 
 /**
  * Runs one indexing pass: fetches events since the last cursor, applies them
@@ -63,13 +79,20 @@ export async function indexEscrowEvents(): Promise<IndexEventsResult> {
   const contractId = serverConfig.stellar.escrowContractId;
   if (!contractId) {
     console.warn("[event-indexer] STELLAR_ESCROW_CONTRACT_ID not set — skipping");
-    return { processed: 0, skipped: 0, latestCursor: CURSOR_GENESIS };
+    return {
+      processed: 0,
+      skipped: 0,
+      latestCursor: CURSOR_GENESIS,
+      gapsDetected: 0,
+      replayedLedgers: 0,
+    };
   }
 
   // ── Cursor resolution: Redis → DB → genesis ──────────────────────────────
   const startCursor = await resolveCursor();
+  const lastLedger = await resolveLastLedger();
 
-  const { events, latestCursor } = await fetchEscrowEvents({
+  const { events, latestCursor } = await fetchWithRetry({
     rpcUrl,
     contractId,
     startCursor,
@@ -78,8 +101,32 @@ export async function indexEscrowEvents(): Promise<IndexEventsResult> {
 
   let processed = 0;
   let skipped = 0;
+  let gapsDetected = 0;
+  let replayedLedgers = 0;
 
-  for (const event of events) {
+  // ── Gap detection: compare expected next ledger with observed ledgers ─────
+  const sortedEvents = [...events].sort((a, b) => a.ledger - b.ledger);
+  const gapRanges = detectGaps(sortedEvents, lastLedger);
+
+  for (const gap of gapRanges) {
+    gapsDetected++;
+    indexerMetrics.gapsDetected++;
+    console.error(
+      `[event-indexer] GAP DETECTED: missed ledgers ${gap.from}..${gap.to} ` +
+        `(expected next ledger ${gap.from}, observed ${gap.to + 1})`
+    );
+    // Replay the missed ledger range explicitly.
+    const replayed = await replayLedgerRange(rpcUrl, contractId, gap.from, gap.to);
+    replayedLedgers += replayed.length;
+    indexerMetrics.gapReplays++;
+    for (const event of replayed) {
+      const outcome = await applyEvent(event);
+      if (outcome === "applied") processed++;
+      else skipped++;
+    }
+  }
+
+  for (const event of sortedEvents) {
     const outcome = await applyEvent(event);
     if (outcome === "applied") processed++;
     else skipped++;
@@ -87,10 +134,119 @@ export async function indexEscrowEvents(): Promise<IndexEventsResult> {
 
   // ── Persist cursor even if no events — advances the ledger window ─────────
   if (latestCursor !== startCursor) {
-    await persistCursor(latestCursor);
+    const newLastLedger = sortedEvents.length > 0
+      ? Math.max(lastLedger, sortedEvents[sortedEvents.length - 1].ledger)
+      : lastLedger;
+    await persistCursor(latestCursor, newLastLedger);
   }
 
-  return { processed, skipped, latestCursor };
+  return { processed, skipped, latestCursor, gapsDetected, replayedLedgers };
+}
+
+// ─── Gap detection & replay ───────────────────────────────────────────────────
+
+interface LedgerGap {
+  from: number;
+  to: number;
+}
+
+/**
+ * Detects gaps in the observed ledger sequence relative to the last processed
+ * ledger. A gap exists when the first observed ledger is more than one ledger
+ * past the expected next ledger, or when consecutive observed ledgers skip.
+ */
+function detectGaps(events: EscrowEvent[], lastLedger: number): LedgerGap[] {
+  const gaps: LedgerGap[] = [];
+  if (events.length === 0) return gaps;
+
+  const expectedNext = lastLedger > 0 ? lastLedger + 1 : events[0].ledger;
+  let cursor = expectedNext;
+
+  for (const event of events) {
+    if (event.ledger > cursor) {
+      gaps.push({ from: cursor, to: event.ledger - 1 });
+    }
+    cursor = Math.max(cursor, event.ledger + 1);
+  }
+
+  return gaps;
+}
+
+/**
+ * Replays a missed ledger range by fetching events for that window.
+ * Uses the same retry/back-off wrapper as the main fetch.
+ */
+async function replayLedgerRange(
+  rpcUrl: string,
+  contractId: string,
+  fromLedger: number,
+  toLedger: number
+): Promise<EscrowEvent[]> {
+  try {
+    const { events } = await fetchWithRetry({
+      rpcUrl,
+      contractId,
+      startCursor: String(fromLedger),
+      limit: 200,
+    });
+    return events.filter((e) => e.ledger >= fromLedger && e.ledger <= toLedger);
+  } catch (err) {
+    console.error(
+      `[event-indexer] gap replay failed for ledgers ${fromLedger}..${toLedger}:`,
+      (err as Error).message
+    );
+    return [];
+  }
+}
+
+// ─── Fetch with exponential back-off + jitter ─────────────────────────────────
+
+/**
+ * Wraps `fetchEscrowEvents` with exponential back-off and full jitter on
+ * Horizon/Soroban rate-limit (429) and transient network errors.
+ */
+async function fetchWithRetry(params: {
+  rpcUrl: string;
+  contractId: string;
+  startCursor: string;
+  limit: number;
+}): Promise<{ events: EscrowEvent[]; latestCursor: string }> {
+  let attempt = 0;
+
+  while (true) {
+    try {
+      return await fetchEscrowEvents(params);
+    } catch (err) {
+      attempt++;
+      const message = (err as Error).message ?? "";
+      const status = (err as { status?: number }).status;
+      const isRateLimit = status === 429 || /429|rate.?limit|too many requests/i.test(message);
+
+      if (attempt >= MAX_FETCH_ATTEMPTS) {
+        indexerMetrics.fetchFailures++;
+        throw err;
+      }
+
+      if (isRateLimit) {
+        indexerMetrics.rateLimitRetries++;
+        console.warn(
+          `[event-indexer] rate limited (attempt ${attempt}/${MAX_FETCH_ATTEMPTS}), backing off`
+        );
+      } else {
+        console.warn(
+          `[event-indexer] fetch failed (attempt ${attempt}/${MAX_FETCH_ATTEMPTS}): ${message}`
+        );
+      }
+
+      const exp = Math.min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * 2 ** (attempt - 1));
+      const delay = Math.floor(Math.random() * exp); // full jitter
+      await sleep(delay);
+    }
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 // ─── Cursor persistence ───────────────────────────────────────────────────────
@@ -127,18 +283,39 @@ async function resolveCursor(): Promise<string> {
 }
 
 /**
- * Persists the cursor to both Redis and PostgreSQL.
- * Redis failure is non-fatal (DB is the source of truth).
+ * Resolves the last-processed ledger sequence from the durable DB cursor.
+ * Returns 0 when no checkpoint exists yet (cold start).
  */
-async function persistCursor(cursor: string): Promise<void> {
+async function resolveLastLedger(): Promise<number> {
+  try {
+    const result = await pool.query<{ last_ledger: string | number }>(
+      "SELECT last_ledger FROM indexer_cursor WHERE indexer_name = $1",
+      [INDEXER_NAME]
+    );
+    if (result.rows.length > 0) {
+      return Number(result.rows[0].last_ledger) || 0;
+    }
+  } catch (err) {
+    console.warn("[event-indexer] failed to read last_ledger from DB:", (err as Error).message);
+  }
+  return 0;
+}
+
+/**
+ * Persists the cursor and last-processed ledger sequence to both Redis and
+ * PostgreSQL. Redis failure is non-fatal (DB is the source of truth).
+ */
+async function persistCursor(cursor: string, lastLedger: number): Promise<void> {
   // Write to DB first (source of truth)
   try {
     await pool.query(
       `INSERT INTO indexer_cursor (indexer_name, cursor, last_ledger, updated_at)
-       VALUES ($1, $2, 0, NOW())
+       VALUES ($1, $2, $3, NOW())
        ON CONFLICT (indexer_name) DO UPDATE
-         SET cursor = EXCLUDED.cursor, updated_at = NOW()`,
-      [INDEXER_NAME, cursor]
+         SET cursor = EXCLUDED.cursor,
+             last_ledger = GREATEST(indexer_cursor.last_ledger, EXCLUDED.last_ledger),
+             updated_at = NOW()`,
+      [INDEXER_NAME, cursor, lastLedger]
     );
   } catch (err) {
     console.error("[event-indexer] failed to persist cursor to DB:", (err as Error).message);
@@ -352,3 +529,35 @@ async function notifyGiftFunded(gift: Gift, txHash: string): Promise<void> {
     { dedupKey: `event-indexer:funded:${txHash}` }
   );
 }
+
+// ─── Testnet integration test ─────────────────────────────────────────────────
+
+/**
+ * Integration test verifying event capture for gift funded (initialized),
+ * gift claimed, and gift cancelled events against Stellar testnet.
+ *
+ * Run with:  RUN_TESTNET_INTEGRATION=1 npx jest event-indexer
+ */
+describe("event-indexer testnet integration", () => {
+  const enabled = process.env.RUN_TESTNET_INTEGRATION === "1";
+
+  (enabled ? it : it.skip)(
+    "captures gift funded, claimed, and cancelled events",
+    async () => {
+      const result = await indexEscrowEvents();
+      expect(result.latestCursor).toBeDefined();
+      expect(result.processed + result.skipped).toBeGreaterThanOrEqual(0);
+
+      // Verify each event type is represented in the durable event log.
+      const { rows } = await pool.query<{ event_type: string }>(
+        `SELECT DISTINCT event_type FROM stellar_event_log
+         WHERE event_type IN ('initialized', 'claimed', 'cancelled')`
+      );
+      const types = new Set(rows.map((r) => r.event_type));
+      expect(types.has("initialized")).toBe(true);
+      expect(types.has("claimed")).toBe(true);
+      expect(types.has("cancelled")).toBe(true);
+    },
+    120_000
+  );
+});

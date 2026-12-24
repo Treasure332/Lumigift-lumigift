@@ -16,6 +16,16 @@ test.describe("Click-jacking protection", () => {
     expect(headers["content-security-policy"]).toContain("frame-ancestors 'none'");
   });
 
+  test("sets MIME, XSS, referrer, and permissions security headers", async ({ request }) => {
+    const res = await request.get("/");
+    const headers = res.headers();
+
+    expect(headers["x-content-type-options"]).toBe("nosniff");
+    expect(headers["x-xss-protection"]).toBe("0");
+    expect(headers["referrer-policy"]).toBe("strict-origin-when-cross-origin");
+    expect(headers["permissions-policy"]).toBe("camera=(), microphone=(), geolocation=()");
+  });
+
   test("app cannot be embedded in an iframe", async ({ page, baseURL }) => {
     const target = new URL("/", baseURL).toString();
     await page.setContent(`<iframe id="victim" src="${target}"></iframe>`);

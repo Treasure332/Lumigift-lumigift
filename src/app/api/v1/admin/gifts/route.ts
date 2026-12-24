@@ -1,15 +1,36 @@
 import { NextRequest, NextResponse } from "next/server";
-import { withErrorHandler, rateLimit } from "@/server/middleware";
+import { withErrorHandler, rateLimit, validateQuery } from "@/server/middleware";
 import { requireAdmin } from "@/server/middleware/admin";
-import {
-  adminListGifts,
-  logAdminAction,
-  type AdminGiftPage,
-} from "@/server/services/admin-gift.service";
+import { adminListGifts, type AdminGiftPage } from "@/server/services/admin-gift.service";
+import { createAuditLog } from "@/server/services/audit.service";
+import { adminGiftsQuerySchema } from "@/types/schemas";
 import type { ApiResponse, GiftStatus } from "@/types";
 
 const DEFAULT_PAGE_SIZE = 25;
 const MAX_PAGE_SIZE = 100;
+
+/**
+ * Statuses accepted by the admin gifts `status` filter, including the
+ * `scheduler_failed` dead-letter state used by the unlock/expiry schedulers.
+ */
+const ALLOWED_STATUSES: readonly GiftStatus[] = [
+  "pending",
+  "locked",
+  "unlocked",
+  "expired",
+  "cancelled",
+  "scheduler_failed",
+];
+
+/**
+ * Parse a search param as a supported gift status.
+ * Returns `undefined` when the param is absent or not a known status.
+ */
+function parseStatus(value: string | null): GiftStatus | undefined {
+  if (value === null || value.trim() === "") return undefined;
+  const normalized = value.trim() as GiftStatus;
+  return ALLOWED_STATUSES.includes(normalized) ? normalized : undefined;
+}
 
 /**
  * Parse a search param as a finite positive integer.
@@ -36,17 +57,11 @@ export const GET = withErrorHandler(async (req: NextRequest) => {
     );
   }
 
-  const { searchParams } = req.nextUrl;
-
-  const page = parsePositiveInt(searchParams.get("page"));
-  const requestedPageSize = parsePositiveInt(searchParams.get("pageSize"));
-  const pageSize = Math.min(requestedPageSize ?? DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE);
-  const cursor = searchParams.get("cursor") || undefined;
-  const includeDeleted = searchParams.get("includeDeleted") === "true";
-
-  const result = adminListGifts({
+  const query = validateQuery(req.nextUrl.searchParams, adminGiftsQuerySchema);
+  if (!query.success) return query.response;
+  const filters = {
     search: searchParams.get("search") ?? undefined,
-    status: (searchParams.get("status") as GiftStatus) ?? undefined,
+    status: parseStatus(searchParams.get("status")),
     from: searchParams.get("from") ?? undefined,
     to: searchParams.get("to") ?? undefined,
     cursor,
@@ -54,9 +69,43 @@ export const GET = withErrorHandler(async (req: NextRequest) => {
     pageSize,
     limit: pageSize,
     includeDeleted,
+  };
+
+  const result = adminListGifts(filters);
+
+  await createAuditLog({
+    actor: auth.userId,
+    action: "list_gifts",
+    resourceType: "gift",
+    resourceId: "all",
+    metadata: {
+      search: filters.search ?? null,
+      status: filters.status ?? null,
+      from: filters.from ?? null,
+      to: filters.to ?? null,
+      cursor: filters.cursor ?? null,
+      page: filters.page ?? null,
+      pageSize: filters.pageSize,
+      includeDeleted: filters.includeDeleted,
+    },
   });
 
-  logAdminAction(auth.userId, "list_gifts", "all");
+  if (!includeEvents) {
+    return NextResponse.json<ApiResponse<AdminGiftPage>>({ success: true, data: result });
+  }
 
-  return NextResponse.json<ApiResponse<AdminGiftPage>>({ success: true, data: result });
+  // Expose indexed Stellar events for the listed gifts (paginated, admin-only).
+  const giftIds = (result.items ?? [])
+    .map((gift) => gift.id)
+    .filter((id): id is string => typeof id === "string" && id.length > 0);
+
+  const events = await listRecentStellarEvents({
+    giftIds,
+    limit: pageSize,
+    cursor: searchParams.get("eventsCursor") || undefined,
+  });
+
+  return NextResponse.json<
+    ApiResponse<AdminGiftPage & { events: typeof events }>
+  >({ success: true, data: { ...result, events } });
 });

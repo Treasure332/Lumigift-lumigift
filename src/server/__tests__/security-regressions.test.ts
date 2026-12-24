@@ -8,6 +8,8 @@
 import { createHash } from "crypto";
 import { NextRequest } from "next/server";
 import type { Gift } from "@/types";
+import { middleware } from "@/middleware";
+import { proxy } from "@/proxy";
 
 const hash = (p: string) => createHash("sha256").update(p).digest("hex");
 
@@ -72,6 +74,25 @@ function req(
 }
 
 beforeEach(() => jest.clearAllMocks());
+
+describe("clickjacking response headers", () => {
+  it("sets DENY and frame-ancestors none in middleware responses", () => {
+    const res = middleware(req("/claim"));
+
+    expect(res.headers.get("x-frame-options")).toBe("DENY");
+    expect(res.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+  });
+
+  it.each(["/claim", "/api/payments"])(
+    "sets DENY and frame-ancestors none on proxy responses for %s",
+    (path) => {
+      const res = proxy(req(path));
+
+      expect(res.headers.get("x-frame-options")).toBe("DENY");
+      expect(res.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+    }
+  );
+});
 
 // ─── PT-01 ────────────────────────────────────────────────────────────────────
 describe("PT-01: claim IDOR when the session has no phone", () => {

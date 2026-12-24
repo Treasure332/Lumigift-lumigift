@@ -4,6 +4,7 @@ import {
   recordCronSuccess,
   recordCronFailure,
   recordDeadLetter,
+  recordSchedulerDeadLetter,
 } from "@/lib/metrics";
 import type { ApiResponse } from "@/types";
 import { isAuthorizedCronRequest } from "@/server/cron-auth";
@@ -48,16 +49,46 @@ export const GET = withErrorHandler(async (req: NextRequest) => {
   log.info({ startedAt }, "[cron/expire] run started");
 
   try {
-    await processExpiries();
+    const result = await processExpiries();
     const durationMs = Date.now() - startedAt.getTime();
 
-    log.info({ durationMs }, "[cron/expire] run complete");
+    // Surface dead-letter/retry outcomes from the scheduler (#657).
+    const retried = result?.retried ?? 0;
+    const failed = result?.failed ?? 0;
+    const deadLettered = result?.deadLettered ?? 0;
+
+    if (retried > 0 || failed > 0 || deadLettered > 0) {
+      log.warn(
+        { durationMs, retried, failed, deadLettered },
+        "[cron/expire] scheduler retry/dead-letter outcomes"
+      );
+    }
+
+    if (deadLettered > 0) {
+      recordSchedulerDeadLetter("cron/v1/expire", deadLettered);
+    }
+
+    log.info({ durationMs, retried, failed, deadLettered }, "[cron/expire] run complete");
 
     await pingHealthcheck("expire"); // success ping
 
-    return NextResponse.json<ApiResponse<{ message: string; durationMs: number }>>({
+    return NextResponse.json<
+      ApiResponse<{
+        message: string;
+        durationMs: number;
+        retried: number;
+        failed: number;
+        deadLettered: number;
+      }>
+    >({
       success: true,
-      data: { message: "Expiry check complete", durationMs },
+      data: {
+        message: "Expiry check complete",
+        durationMs,
+        retried,
+        failed,
+        deadLettered,
+      },
     });
   } catch (err) {
     const durationMs = Date.now() - startedAt.getTime();

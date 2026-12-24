@@ -7,10 +7,12 @@ import { GiftStatusBadge } from "@/components/ui/GiftStatusBadge";
 import { formatNGN } from "@/lib/currency";
 import { formatUnlockDate } from "@/lib/dateFormat";
 import { giftThemeStyle } from "@/lib/giftThemes";
+import { getGiftTemplate } from "@/lib/giftTemplates";
 import { ClaimButton } from "./ClaimButton";
 import { ShareGift } from "./ShareGift";
 import { CancelGiftButton, RefundStatusNotice } from "./CancelGiftButton";
 import { GiftReactionForm } from "./GiftReactionForm";
+import { GiftMessageText } from "./GiftMessageText";
 import styles from "./GiftCard.module.css";
 
 interface GiftCardProps {
@@ -31,8 +33,12 @@ export function GiftCard({ gift, perspective, recipientStellarKey }: GiftCardPro
   const [status, setStatus] = useState<GiftStatus>(gift.status);
   const [refundStatus, setRefundStatus] = useState<RefundStatus | undefined>(gift.refundStatus);
   const isLocked = status === "locked";
+  const reactionCount = gift.reactionCount ?? (gift.reaction ? 1 : 0);
   const themeStyle = giftThemeStyle(gift.themeId);
   const name = perspective === "sender" ? `To: ${gift.recipientName}` : "A gift for you";
+  const occasionLabel = getGiftTemplate(gift.occasion)?.occasion;
+
+  const theme = resolveTheme(gift.themeId);
 
   const amountLabel =
     isLocked && perspective === "recipient" ? "amount hidden" : formatNGN(gift.amountNgn);
@@ -61,11 +67,18 @@ export function GiftCard({ gift, perspective, recipientStellarKey }: GiftCardPro
       aria-label={cardLabel}
       onClick={handleActivate}
       onKeyDown={handleKeyDown}
+      style={{
+        background: theme.background,
+        color: theme.textColor,
+        borderColor: theme.accentColor,
+      }}
     >
       <div className={styles.header}>
         <span className={styles.name}>{name}</span>
         <GiftStatusBadge status={status} />
       </div>
+
+      {occasionLabel && <div className={styles.occasion}>{occasionLabel}</div>}
 
       <div className={styles.amount} aria-hidden="true">
         {isLocked && perspective === "recipient" ? (
@@ -79,7 +92,11 @@ export function GiftCard({ gift, perspective, recipientStellarKey }: GiftCardPro
         <span>{unlockLabel}</span>
       </div>
 
-      {gift.message && !isLocked && <p className={styles.message}>{gift.message}</p>}
+      {gift.message && !isLocked && (
+        <p className={styles.message}>
+          <GiftMessageText message={gift.message} />
+        </p>
+      )}
 
       {gift.stellarTxHash && (
         <div className={styles.meta}>
@@ -120,6 +137,11 @@ export function GiftCard({ gift, perspective, recipientStellarKey }: GiftCardPro
         <p className={styles.reaction} aria-label="Recipient reaction">
           <span aria-hidden="true">{gift.reaction.emoji}</span>
           {gift.reaction.message && <> &ldquo;{gift.reaction.message}&rdquo;</>}
+        </p>
+      )}
+      {perspective === "sender" && status === "claimed" && (
+        <p className={styles.reactionCount} aria-label="Reaction count">
+          {reactionCount} {reactionCount === 1 ? "reaction" : "reactions"}
         </p>
       )}
 

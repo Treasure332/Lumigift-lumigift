@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useId, useEffect, useRef, useCallback } from "react";
+import { useState, useId, useRef, useCallback, useEffect } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { signIn } from "next-auth/react";
 import { invalidatePendingClaims } from "@/hooks/usePendingClaims";
@@ -35,7 +35,10 @@ function twoFactorErrorMessage(code: string | undefined): string {
   return "That code is not valid. Check it and try again.";
 }
 
+/** Resend cooldown, aligned with the OTP route's per-phone rate limit window. */
 const RESEND_COOLDOWN_SECONDS = 60;
+
+/** Failed OTP submissions allowed before the form locks the user out. */
 const MAX_ATTEMPTS = 5;
 
 /**
@@ -204,6 +207,7 @@ export default function LoginPage() {
       void invalidatePendingClaims();
       router.push(callbackUrl);
     } catch (err) {
+      setAttemptCount((count) => count + 1);
       setError(err instanceof Error ? err.message : "Verification failed");
     } finally {
       setLoading(false);
