@@ -25,6 +25,8 @@ export type AuditEventType =
   | "support_case_reassigned"
   // Duplicate registration attempt (Issue #522)
   | "registration_duplicate_attempt"
+  // Scheduled retention purge (Issue #693)
+  | "data_retention_purged"
   // Admin actions (Issue #649)
   | "admin_gift_moderation"
   | "admin_role_change"

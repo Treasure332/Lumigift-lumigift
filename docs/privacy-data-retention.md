@@ -296,8 +296,24 @@ permanently visible on the public ledger.
 | Gift invitations (expired/claimed) | 30 days from expiry                 | Minimal retention                  |
 | Media (Cloudinary)                 | Until gift deletion                 | Consent                            |
 | Session tokens                     | Session duration + configurable TTL | Authentication                     |
-| Device tracking records            | 90 days (recommended)               | Fraud prevention                   |
+| Device tracking records            | 1 year (automated purge)            | Fraud prevention                   |
+| CSP violation reports              | 90 days (automated purge)           | Security monitoring                |
+| Expired gift recipient PII         | 2 years (automated purge)           | Minimal retention                  |
+| Cancelled gift recipient PII       | 6 months (automated purge)          | Minimal retention                  |
 | Payment references                 | 7 years                             | Financial records (via audit logs) |
+
+### 9.1 Automated retention purge
+
+`GET /api/v1/cron/purge-retention-data` runs weekly (Sundays 04:00 UTC, see
+`vercel.json`) and applies the windows above in one transaction:
+
+- Gift recipient name, recipient email, message and media URL are overwritten
+  on `expired` / `cancelled` gifts past their window, and the plaintext phone on
+  matching `gift_invitations` is redacted. Gift rows and amounts are kept.
+- `csp_violation_reports` and `known_devices` rows past their window are deleted.
+- Each run writes a `data_retention_purged` entry to `audit_logs` with the
+  per-step counts. `?dryRun=true` counts the same predicates and changes
+  nothing.
 
 ---
 
