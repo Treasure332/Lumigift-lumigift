@@ -61,7 +61,10 @@ export async function cachedJsonResponse<T>(
     const redis = await getRedisClient();
     const hit = await redis.get(key);
     if (hit) {
-      const res = NextResponse.json<ApiResponse<T>>({ success: true, data: hit as unknown as T });
+      const res = NextResponse.json<ApiResponse<T>>({
+        success: true,
+        data: JSON.parse(hit) as T,
+      });
       res.headers.set("Cache-Control", cacheControl);
       res.headers.set("X-Cache", "HIT");
       return res;

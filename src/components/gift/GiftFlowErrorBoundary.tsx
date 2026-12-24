@@ -3,27 +3,32 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import * as Sentry from "@sentry/nextjs";
 
-interface GiftFlowErrorBoundaryProps {
+interface ErrorBoundaryProps {
   children: ReactNode;
+  giftId?: string;
+  message?: string;
 }
 
-interface GiftFlowErrorBoundaryState {
+interface ErrorBoundaryState {
   hasError: boolean;
 }
 
-export class GiftFlowErrorBoundary extends Component<
-  GiftFlowErrorBoundaryProps,
-  GiftFlowErrorBoundaryState
-> {
-  state: GiftFlowErrorBoundaryState = { hasError: false };
+const DEFAULT_MESSAGE = "Something went wrong while loading this page. Please try again.";
 
-  static getDerivedStateFromError(): GiftFlowErrorBoundaryState {
+export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
+  state: ErrorBoundaryState = { hasError: false };
+
+  static getDerivedStateFromError(): ErrorBoundaryState {
     return { hasError: true };
   }
 
   componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     Sentry.withScope((scope) => {
       scope.setTag("component", "gift-flow");
+      if (this.props.giftId) {
+        scope.setTag("giftId", this.props.giftId);
+        scope.setExtra("giftId", this.props.giftId);
+      }
       scope.setExtra("componentStack", errorInfo.componentStack);
       Sentry.captureException(error);
     });
@@ -37,7 +42,7 @@ export class GiftFlowErrorBoundary extends Component<
     if (this.state.hasError) {
       return (
         <div role="alert" className="container">
-          <p>We couldn&apos;t load the gift form. Please try again.</p>
+          <p>{this.props.message ?? DEFAULT_MESSAGE}</p>
           <button type="button" className="btn btn--primary" onClick={this.handleRetry}>
             Try again
           </button>
@@ -48,3 +53,8 @@ export class GiftFlowErrorBoundary extends Component<
     return this.props.children;
   }
 }
+
+export default ErrorBoundary;
+</｜｜DSML｜｜ parameter>
+</｜｜DSML｜｜ invoke>
+</｜｜DSML｜｜ calls>

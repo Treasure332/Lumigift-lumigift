@@ -12,10 +12,15 @@ on:
     - cron: "0 2 * * 1"
   workflow_dispatch:
 
+permissions:
+  contents: read
+  pull-requests: write
+
 jobs:
   mutation-test:
     name: Stryker Mutation Testing
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
@@ -38,7 +43,15 @@ jobs:
         id: score
         if: always()
         run: |
-          SCORE=$(grep -oP 'Mutation score: \K[0-9.]+' stryker-output.txt || echo "unknown")
+          # Stryker's clear-text output has no single score line, so compute the
+          # score from the JSON report using Stryker's formula:
+          # (Killed + Timeout) / (Killed + Timeout + Survived + NoCoverage)
+          SCORE=$(jq -r '
+            [.files[].mutants[].status] as $s
+            | ($s | map(select(. == "Killed" or . == "Timeout")) | length) as $d
+            | ($s | map(select(. == "Killed" or . == "Timeout" or . == "Survived" or . == "NoCoverage")) | length) as $v
+            | if $v == 0 then "100" else (($d * 10000 / $v | floor) / 100 | tostring) end
+          ' reports/mutation/mutation.json 2>/dev/null || echo "unknown")
           echo "score=$SCORE" >> $GITHUB_OUTPUT
 
       - name: Post mutation score as PR comment

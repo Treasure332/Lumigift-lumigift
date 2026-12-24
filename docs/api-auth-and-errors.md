@@ -25,6 +25,7 @@ Interactive API reference: `GET /api/docs` (Swagger UI, served from `openapi.yam
 Every endpoint returns a JSON object with a `success` discriminator:
 
 **Success:**
+
 ```json
 {
   "success": true,
@@ -33,6 +34,7 @@ Every endpoint returns a JSON object with a `success` discriminator:
 ```
 
 **Error:**
+
 ```json
 {
   "success": false,
@@ -52,9 +54,9 @@ Every endpoint returns a JSON object with a `success` discriminator:
 
 Every API response carries two diagnostic headers regardless of success or failure:
 
-| Header | Example | Description |
-|---|---|---|
-| `X-API-Version` | `v1` | API version string. Currently always `v1`. |
+| Header             | Example          | Description                                              |
+| ------------------ | ---------------- | -------------------------------------------------------- |
+| `X-API-Version`    | `v1`             | API version string. Currently always `v1`.               |
 | `x-correlation-id` | `req_01HXY4Z...` | Unique request ID for tracing. Echo this in bug reports. |
 
 You can supply your own correlation ID on the request — the server will use it:
@@ -96,6 +98,7 @@ The response is always `200 OK` with the same body regardless of whether the num
 ```
 
 **Rate limits:**
+
 - 3 requests per phone number per 10 minutes
 - 10 requests per IP address per hour
 
@@ -115,29 +118,29 @@ Content-Type: application/json
 }
 ```
 
-On success, NextAuth sets a signed session cookie:
+On success, NextAuth sets a signed, HTTPS-only session cookie:
 
 ```
-Set-Cookie: next-auth.session-token=<jwt>; HttpOnly; SameSite=Lax; Path=/
+Set-Cookie: __Secure-next-auth.session-token=<jwt>; HttpOnly; Secure; SameSite=Strict; Path=/
 ```
 
-All subsequent requests must carry this cookie. The session is valid for the NextAuth-configured session lifetime (default 30 days).
+All subsequent requests must carry this cookie over HTTPS. The session is valid for the NextAuth-configured session lifetime (default 30 days).
 
 ### Authenticated Request Pattern
 
 ```http
 GET /api/v1/gifts
-Cookie: next-auth.session-token=<jwt>
+Cookie: __Secure-next-auth.session-token=<jwt>
 x-csrf-token: <token-from-step-in-section-4>
 ```
 
 ### Session Errors
 
-| Scenario | Code | HTTP |
-|---|---|---|
-| No session cookie | `UNAUTHORIZED` | 401 |
-| Expired session JWT | `SESSION_EXPIRED` | 401 |
-| Valid session but insufficient role | `FORBIDDEN` | 403 |
+| Scenario                            | Code              | HTTP |
+| ----------------------------------- | ----------------- | ---- |
+| No session cookie                   | `UNAUTHORIZED`    | 401  |
+| Expired session JWT                 | `SESSION_EXPIRED` | 401  |
+| Valid session but insufficient role | `FORBIDDEN`       | 403  |
 
 ---
 
@@ -149,10 +152,11 @@ All state-mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`) must include a va
 
 ```http
 GET /api/v1/csrf
-Cookie: next-auth.session-token=<jwt>
+Cookie: __Secure-next-auth.session-token=<jwt>
 ```
 
 Response:
+
 ```json
 {
   "success": true,
@@ -163,12 +167,16 @@ Response:
 ```
 
 The token is scoped to the current session and expires after 1 hour.
+The response also sets a browser-readable `__Secure-csrf-token` cookie with
+`Secure` and `SameSite=Strict`; the frontend sends the returned token in the
+`x-csrf-token` header. Session and CSRF cookies are HTTPS-only in every
+environment.
 
 ### Include it on Mutating Requests
 
 ```http
 POST /api/v1/gifts
-Cookie: next-auth.session-token=<jwt>
+Cookie: __Secure-next-auth.session-token=<jwt>
 x-csrf-token: abc123...
 Content-Type: application/json
 
@@ -207,12 +215,12 @@ Configure `CRON_SECRET` in your Vercel project environment variables and use the
 
 **Cron endpoints:**
 
-| Endpoint | Schedule | Purpose |
-|---|---|---|
-| `GET /api/v1/cron/unlock` | Every minute | Find `locked` gifts past `unlockAt` and process payouts |
-| `GET /api/v1/cron/expire` | Daily | Mark `pending_payment` gifts stale after timeout |
-| `GET /api/v1/cron/reconcile` | Hourly | Reconcile payment and blockchain state |
-| `GET /api/v1/cron/index-events` | Every 5 min | Index Soroban contract events into the database |
+| Endpoint                        | Schedule     | Purpose                                                 |
+| ------------------------------- | ------------ | ------------------------------------------------------- |
+| `GET /api/v1/cron/unlock`       | Every minute | Find `locked` gifts past `unlockAt` and process payouts |
+| `GET /api/v1/cron/expire`       | Daily        | Mark `pending_payment` gifts stale after timeout        |
+| `GET /api/v1/cron/reconcile`    | Hourly       | Reconcile payment and blockchain state                  |
+| `GET /api/v1/cron/index-events` | Every 5 min  | Index Soroban contract events into the database         |
 
 ---
 
@@ -242,6 +250,7 @@ Content-Type: application/json
 Webhook processing is idempotent — duplicate `reference` values are silently acknowledged with `200 OK`.
 
 **Error response on bad signature:**
+
 ```json
 {
   "success": false,
@@ -271,64 +280,64 @@ Clients should `switch` on `code`, not on `error` message text.
 
 ### Authentication & Authorization
 
-| Code | HTTP | Description |
-|---|---|---|
-| `UNAUTHORIZED` | 401 | No session, invalid session, missing CSRF token, or invalid cron bearer token |
-| `FORBIDDEN` | 403 | Session is valid but the user does not own the resource or lacks the required role |
-| `SESSION_EXPIRED` | 401 | Session JWT has expired — re-authenticate via the OTP flow |
+| Code              | HTTP | Description                                                                        |
+| ----------------- | ---- | ---------------------------------------------------------------------------------- |
+| `UNAUTHORIZED`    | 401  | No session, invalid session, missing CSRF token, or invalid cron bearer token      |
+| `FORBIDDEN`       | 403  | Session is valid but the user does not own the resource or lacks the required role |
+| `SESSION_EXPIRED` | 401  | Session JWT has expired — re-authenticate via the OTP flow                         |
 
 ### Input Validation
 
-| Code | HTTP | Description |
-|---|---|---|
-| `VALIDATION_ERROR` | 400 | Request body failed Zod schema validation — check the `error` message for field details |
-| `INVALID_PAYLOAD` | 400 | Request body is structurally invalid (unparseable JSON, wrong content type) |
+| Code               | HTTP | Description                                                                             |
+| ------------------ | ---- | --------------------------------------------------------------------------------------- |
+| `VALIDATION_ERROR` | 400  | Request body failed Zod schema validation — check the `error` message for field details |
+| `INVALID_PAYLOAD`  | 400  | Request body is structurally invalid (unparseable JSON, wrong content type)             |
 
 ### Gift Domain
 
-| Code | HTTP | Description |
-|---|---|---|
-| `GIFT_NOT_FOUND` | 404 | No gift exists with the given ID, or the caller does not own it |
-| `GIFT_ALREADY_CLAIMED` | 409 | A claim was attempted on a gift that has already been claimed |
-| `GIFT_NOT_UNLOCKED` | 409 | A claim was attempted on a gift whose `unlockAt` time has not yet passed |
-| `GIFT_INVALID_STATE` | 409 | The requested operation is not valid for the gift's current status (e.g. cancelling a claimed gift) |
-| `GIFT_DAILY_LIMIT` | 429 | The user has exceeded their daily NGN sending limit (`GIFT_DAILY_LIMIT_NGN`) |
+| Code                   | HTTP | Description                                                                                         |
+| ---------------------- | ---- | --------------------------------------------------------------------------------------------------- |
+| `GIFT_NOT_FOUND`       | 404  | No gift exists with the given ID, or the caller does not own it                                     |
+| `GIFT_ALREADY_CLAIMED` | 409  | A claim was attempted on a gift that has already been claimed                                       |
+| `GIFT_NOT_UNLOCKED`    | 409  | A claim was attempted on a gift whose `unlockAt` time has not yet passed                            |
+| `GIFT_INVALID_STATE`   | 409  | The requested operation is not valid for the gift's current status (e.g. cancelling a claimed gift) |
+| `GIFT_DAILY_LIMIT`     | 429  | The user has exceeded their daily NGN sending limit (`GIFT_DAILY_LIMIT_NGN`)                        |
 
 ### Payment Domain
 
-| Code | HTTP | Description |
-|---|---|---|
-| `PAYMENT_FAILED` | 402 | The payment provider returned a failed charge — the gift was not funded |
-| `PAYMENT_INVALID_SIGNATURE` | 401 | Webhook signature verification failed (Paystack or Stripe) |
-| `IDEMPOTENCY_CONFLICT` | 409 | Two concurrent requests used the same idempotency key with different payloads |
-| `RATE_SLIPPAGE` | 409 | The NGN/USDC exchange rate moved beyond the allowed slippage threshold since the rate was quoted |
-| `RATE_EXPIRED` | 409 | The quoted exchange rate has expired (quotes are valid for 60 seconds) |
+| Code                        | HTTP | Description                                                                                      |
+| --------------------------- | ---- | ------------------------------------------------------------------------------------------------ |
+| `PAYMENT_FAILED`            | 402  | The payment provider returned a failed charge — the gift was not funded                          |
+| `PAYMENT_INVALID_SIGNATURE` | 401  | Webhook signature verification failed (Paystack or Stripe)                                       |
+| `IDEMPOTENCY_CONFLICT`      | 409  | Two concurrent requests used the same idempotency key with different payloads                    |
+| `RATE_SLIPPAGE`             | 409  | The NGN/USDC exchange rate moved beyond the allowed slippage threshold since the rate was quoted |
+| `RATE_EXPIRED`              | 409  | The quoted exchange rate has expired (quotes are valid for 60 seconds)                           |
 
 ### Infrastructure
 
-| Code | HTTP | Description |
-|---|---|---|
-| `RATE_LIMIT_EXCEEDED` | 429 | API-level rate limit exceeded. Response includes `Retry-After` header |
-| `INTERNAL_ERROR` | 500 | An unexpected server-side error occurred. The `correlationId` in the response can be used to trace the error in server logs |
+| Code                  | HTTP | Description                                                                                                                 |
+| --------------------- | ---- | --------------------------------------------------------------------------------------------------------------------------- |
+| `RATE_LIMIT_EXCEEDED` | 429  | API-level rate limit exceeded. Response includes `Retry-After` header                                                       |
+| `INTERNAL_ERROR`      | 500  | An unexpected server-side error occurred. The `correlationId` in the response can be used to trace the error in server logs |
 
 ---
 
 ## 8. HTTP Status Codes
 
-| Status | Meaning |
-|---|---|
-| `200 OK` | Request succeeded |
-| `201 Created` | Resource created (gift creation) |
-| `302 Found` | Redirect (Paystack callback) |
-| `400 Bad Request` | Validation or payload error |
-| `401 Unauthorized` | Missing or invalid auth |
-| `402 Payment Required` | Payment provider returned a failure |
-| `403 Forbidden` | Insufficient permissions |
-| `404 Not Found` | Resource does not exist |
-| `409 Conflict` | Action not allowed in current state |
-| `429 Too Many Requests` | Rate limit exceeded |
-| `500 Internal Server Error` | Unexpected server error |
-| `502 Bad Gateway` | Upstream dependency failed (e.g. Cloudinary) |
+| Status                      | Meaning                                      |
+| --------------------------- | -------------------------------------------- |
+| `200 OK`                    | Request succeeded                            |
+| `201 Created`               | Resource created (gift creation)             |
+| `302 Found`                 | Redirect (Paystack callback)                 |
+| `400 Bad Request`           | Validation or payload error                  |
+| `401 Unauthorized`          | Missing or invalid auth                      |
+| `402 Payment Required`      | Payment provider returned a failure          |
+| `403 Forbidden`             | Insufficient permissions                     |
+| `404 Not Found`             | Resource does not exist                      |
+| `409 Conflict`              | Action not allowed in current state          |
+| `429 Too Many Requests`     | Rate limit exceeded                          |
+| `500 Internal Server Error` | Unexpected server error                      |
+| `502 Bad Gateway`           | Upstream dependency failed (e.g. Cloudinary) |
 
 ---
 

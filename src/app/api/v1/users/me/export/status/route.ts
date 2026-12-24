@@ -8,8 +8,8 @@ import type { ApiResponse } from "@/types";
 /**
  * GET /api/v1/users/me/export/status?jobId=…
  *
- * Issue #515: polling endpoint for a data-export job started via
- * GET /api/v1/users/me/export. Returns `pending | ready | expired`.
+ * Polls a data-export job started via POST /api/v1/users/me/data-export.
+ * Returns `pending | ready | expired`.
  * Jobs in this codebase complete synchronously, so the only states a
  * caller actually observes are `ready` (job key present in Redis) and
  * `expired` (TTL elapsed or token unknown).

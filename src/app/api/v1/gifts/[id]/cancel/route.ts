@@ -13,6 +13,11 @@ import type { ApiResponse } from "@/types";
  * GET /api/v1/gifts/[id]/cancel — previews whether the sender may cancel the
  * gift and what the consequences are. The cancellation itself is
  * `DELETE /api/v1/gifts/[id]`.
+ *
+ * The preview reflects the refund rules from issue #717: cancellation is only
+ * eligible for gifts in `pending_payment`, `funded`, or `locked` state, and
+ * the response includes the refund outcome metadata (`refund_status`,
+ * `refund_reference`) so the client can show the refund state.
  */
 export const GET = withErrorHandler(async (_req: NextRequest, context: unknown) => {
   const session = await getServerSession(authOptions);
@@ -34,8 +39,14 @@ export const GET = withErrorHandler(async (_req: NextRequest, context: unknown) 
     );
   }
 
+  const eligibility = getCancellationEligibility(gift);
+
   return NextResponse.json<ApiResponse<CancellationEligibility>>({
     success: true,
-    data: getCancellationEligibility(gift),
+    data: {
+      ...eligibility,
+      refundStatus: gift.refundStatus ?? null,
+      refundReference: gift.refundReference ?? null,
+    },
   });
 });

@@ -1,6 +1,14 @@
-import type { FeeBumpTransaction, Transaction } from "@stellar/stellar-sdk";
+import {
+  Contract,
+  Keypair,
+  TransactionBuilder,
+  nativeToScVal,
+  type FeeBumpTransaction,
+  type Transaction,
+  type xdr,
+} from "@stellar/stellar-sdk";
 import pool from "@/lib/db";
-import { horizonServer } from "@/lib/stellar";
+import { horizonServer, networkPassphrase } from "@/lib/stellar";
 import { logger } from "@/lib/logger";
 import { createAuditLog } from "./audit.service";
 import type { GiftStatus } from "@/types";
@@ -125,4 +133,105 @@ export async function submitTransactionIdempotent(
     });
     throw err;
   }
+}
+
+export interface KeeperInvocationParams {
+  /** Gift the contract invocation belongs to. */
+  giftId: string;
+  /** Soroban contract ID (e.g. the escrow contract). */
+  contractId: string;
+  /** Contract function name, e.g. `"extend_ttl"`. */
+  method: string;
+  /** Soroban contract arguments. */
+  args?: xdr.ScVal[];
+  /** Stable discriminator for the logical operation (e.g. the TTL window). */
+  operationKey: string;
+  /** Optional base fee in stroops; defaults to 100_000. */
+  fee?: string;
+  /** Optional timeout in seconds; defaults to 30. */
+  timeoutSeconds?: number;
+}
+
+export interface KeeperInvocationResult {
+  hash: string;
+  /** `true` when an existing submission was found and nothing was re-submitted. */
+  duplicate: boolean;
+  /** Fee (in stroops) attached to the submitted transaction. */
+  fee: string;
+}
+
+/** Loads the keeper signing keypair from the environment. */
+function keeperKeypair(): Keypair {
+  const secret = process.env.KEEPER_SECRET_KEY;
+  if (!secret) {
+    throw new Error("KEEPER_SECRET_KEY is not configured");
+  }
+  return Keypair.fromSecret(secret);
+}
+
+/**
+ * Builds, signs and submits a Soroban contract invocation at most once per
+ * `(contractId, method, operationKey)` tuple.
+ *
+ * The idempotency key is derived from the contract ID, method and operation
+ * key so repeated keeper runs within the same window are no-ops.
+ */
+export async function submitContractInvocationIdempotent(
+  params: KeeperInvocationParams
+): Promise<KeeperInvocationResult> {
+  const {
+    giftId,
+    contractId,
+    method,
+    args = [],
+    operationKey,
+    fee = "100000",
+    timeoutSeconds = 30,
+  } = params;
+
+  const idempotencyKey = `keeper:${contractId}:${method}:${operationKey}`;
+  const signer = keeperKeypair();
+  const server = horizonServer();
+
+  const account = await server.loadAccount(signer.publicKey());
+  const contract = new Contract(contractId);
+  const operation = contract.call(method, ...args);
+
+  const tx = new TransactionBuilder(account, {
+    fee,
+    networkPassphrase,
+  })
+    .addOperation(operation)
+    .setTimeout(timeoutSeconds)
+    .build();
+
+  tx.sign(signer);
+
+  const result = await submitTransactionIdempotent({
+    idempotencyKey,
+    giftId,
+    tx,
+  });
+
+  return { hash: result.hash, duplicate: result.duplicate, fee };
+}
+
+/**
+ * Convenience wrapper that invokes the escrow contract's permissionless
+ * `extend_ttl` function for a gift.
+ */
+export async function extendContractTtlIdempotent(params: {
+  giftId: string;
+  contractId: string;
+  /** TTL window in days used to derive the idempotency key. */
+  ttlDays: number;
+}): Promise<KeeperInvocationResult> {
+  const { giftId, contractId, ttlDays } = params;
+  return submitContractInvocationIdempotent({
+    giftId,
+    contractId,
+    method: "extend_ttl",
+    args: [nativeToScVal(ttlDays, { type: "u32" })],
+    operationKey: `ttl:${ttlDays}d`,
+  });
 }

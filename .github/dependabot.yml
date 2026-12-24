@@ -1,4 +1,8 @@
 version: 2
+# Routine updates run weekly. Security advisories are not governed by this
+# schedule: Dependabot security update PRs are opened immediately when the
+# "Dependabot security updates" repo setting is enabled. See CONTRIBUTING.md
+# ("Dependency Updates") for the auto-merge policy.
 updates:
   - package-ecosystem: "npm"
     directory: "/"

@@ -17,7 +17,9 @@ and mainnet release.
 5. [Post-deployment verification](#5-post-deployment-verification)
 5a. [Smoke test](#5a-smoke-test)
 6. [Recording IDs and hashes](#6-recording-ids-and-hashes)
+6a. [Publishing and verifying the WASM hash](#6a-publishing-and-verifying-the-wasm-hash)
 7. [In-place upgrade (no state migration)](#7-in-place-upgrade-no-state-migration)
+7a. [Multi-sig upgrade approval](#7a-multi-sig-upgrade-approval)
 8. [Breaking-change migration](#8-breaking-change-migration)
 9. [Rollback](#9-rollback)
 10. [Network configuration reference](#10-network-configuration-reference)
@@ -104,7 +106,60 @@ environment and smoke-test the full gift creation → claim flow.
 > the testnet smoke test has passed and all pre-release checklist items are
 > complete.
 
-Mainnet deployment has three automatic safety gates in the script:
+### 4a. Automated deployment via signed release workflow
+
+Mainnet deployment is automated by `.github/workflows/deploy-contract-mainnet.yml`.
+The workflow is the **only supported path** for mainnet deployments; do not run
+`scripts/deploy-contract.ts` manually against mainnet.
+
+**Trigger conditions**
+
+- The workflow runs only on tags matching `v*` that are **signed** (verified
+  with `git tag --verify` / GitHub's signature verification). Unsigned or
+  lightweight tags are rejected before any job starts.
+- The tag must point at a commit on the release branch that has passed CI.
+
+**Approval gate (two maintainers)**
+
+The `deploy` job targets the `mainnet-contract-deploy` GitHub Environment, which
+is configured with **required reviewers = 2 maintainers**. Both reviewers must
+approve the pending deployment in the Actions UI before the job proceeds. A
+single approval is not sufficient and the deployment times out if not approved.
+
+**Secrets handling**
+
+- `STELLAR_SERVER_SECRET_KEY` is read from GitHub Secrets (or the vault-backed
+  environment secret) and injected only into the deploy step's environment.
+- The workflow never echoes, prints, or uploads the secret; `set -x` is
+  disabled and the deploy script masks the value. Logs are reviewed to confirm
+  no secret material appears.
+- The secret is scoped to the `mainnet-contract-deploy` environment so it is
+  unavailable to pull requests and other workflows.
+
+**What the workflow does**
+
+1. Checks out the signed tag and verifies the signature.
+2. Builds the WASM and records its SHA-256.
+3. Runs `npm run contract:deploy -- --confirm-mainnet` with
+   `STELLAR_NETWORK=mainnet` (non-interactive; the environment approval replaces
+   the interactive `YES` prompt).
+4. Writes the deployed contract ID to `.contract-ids.json` and commits it back
+   to the release branch with a `[skip ci]` marker.
+5. Runs the post-deploy smoke test (`npm run contract:smoke`) automatically and
+   fails the workflow if it does not pass.
+6. Uploads the deployment record and smoke-test report as workflow artifacts.
+
+**Post-deploy smoke test**
+
+`contract:smoke` runs automatically after the contract ID is committed. A
+failing smoke test marks the release as failed and blocks promotion; follow the
+rollback procedure in §9 before re-attempting.
+
+### 4b. Manual deployment (break-glass only)
+
+Use this path only if the workflow is unavailable and with explicit sign-off
+from two maintainers. Mainnet deployment has three automatic safety gates in
+the script:
 
 | Gate                               | What it checks                                |
 | ---------------------------------- | --------------------------------------------- |
@@ -258,6 +313,62 @@ Keep this table updated in `deployments.log` or a dedicated release note.
 
 ---
 
+## 6a. Publishing and verifying the WASM hash
+
+Users and auditors must be able to confirm that the deployed contract binary
+matches the audited source. Every release publishes the WASM SHA-256 hash to
+two well-known locations.
+
+### Publishing
+
+1. After the deploy script finishes, compute the hash of the deployed binary:
+
+```bash
+sha256sum contracts/target/wasm32-unknown-unknown/release/lumigift_escrow.wasm
+```
+
+2. Record the hash in `contracts/escrow/DEPLOY_MANIFEST.md` under the entry for
+   the release tag and commit:
+
+```markdown
+| Release | Commit | Network | Contract ID | WASM SHA-256 |
+| ------- | ------ | ------- | ----------- | ------------ |
+| v1.4.0  | `abc1234` | mainnet | `C...` | `<64-hex-sha256>` |
+```
+
+3. Paste the same hash into the GitHub release notes for the tag, alongside the
+   commit SHA and the contract ID.
+
+The post-deploy script (`scripts/deploy-contract.ts`) computes the hash
+automatically; the manual steps above are the fallback if a release is cut
+outside CI.
+
+### Independent verification
+
+Anyone can verify the deployed binary without trusting the release pipeline:
+
+1. Check out the release tag and rebuild from source:
+
+```bash
+git checkout <release-tag>
+npm run contract:build
+sha256sum contracts/target/wasm32-unknown-unknown/release/lumigift_escrow.wasm
+```
+
+2. Confirm the rebuilt hash matches the value in
+   `contracts/escrow/DEPLOY_MANIFEST.md` and in the GitHub release notes.
+3. Confirm the on-chain hash matches too:
+
+```bash
+stellar contract info --network <testnet|mainnet> --id <CONTRACT_ID>
+```
+
+All three hashes (rebuilt, manifest, on-chain `wasm_hash`) must be identical.
+CI runs the same rebuild-and-compare check on every release PR, so a mismatch
+fails the build before the tag is published.
+
+---
+
 ## 7. In-place upgrade (no state migration)
 
 Use this path when the contract logic changes but the storage layout is
@@ -284,6 +395,10 @@ Record `<NEW_WASM_HASH>`.
 
 ### Step 3 — Call `upgrade` on the existing contract
 
+`upgrade` requires M-of-N multi-sig approval from the upgrade authority
+(initially M=2, N=3) — see §7a. A single key cannot upgrade the contract
+unilaterally. Collect the required approvals first, then invoke:
+
 ```bash
 stellar contract invoke \
   --network <testnet|mainnet> \
@@ -294,7 +409,8 @@ stellar contract invoke \
 ```
 
 Authorization: only the `admin` address set during `initialize` can call
-`upgrade`. Use the same key that was used to initialize the contract.
+`upgrade`, and the call is rejected unless the multi-sig threshold is met.
+=======
 
 ### Step 4 — Verify
 
@@ -309,6 +425,43 @@ An `upgraded` event is emitted on-chain:
 topic:  ("upgraded",)
 data:   (old_contract_address, new_wasm_hash)
 ```
+
+---
+
+## 7a. Multi-sig upgrade approval
+
+The upgrade authority is a Stellar multi-sig account configured with M-of-N
+signers (initially **M=2, N=3**). No single key can upgrade the contract
+unilaterally. The design is documented in
+`docs/adr/0005-escrow-admin-upgrade-authority.md`.
+
+### Key holders
+
+Signer public keys are **not stored in source control**. They live in the team
+vault (the shared secrets manager) under the `escrow-upgrade-authority` entry,
+along with each holder's role and contact. To request an upgrade:
+
+1. Open a PR that bumps the contract and includes the new WASM hash and the
+   release notes entry (§6a).
+2. Post the proposed `<NEW_WASM_HASH>` and the PR link in the upgrade approval
+   channel and ping the key holders listed in the vault entry.
+3. At least **M=2** of the **N=3** holders must approve by signing the upgrade
+   transaction (or by co-signing the multi-sig account's transaction envelope).
+4. Once M approvals are collected, submit the transaction. The contract's
+   `upgrade` function validates the multi-sig authorization before accepting
+   the new WASM hash; a single-key call is rejected.
+
+### Rotating or replacing a key holder
+
+Key rotation is itself a multi-sig operation: propose the new signer set,
+collect M approvals, and update the vault entry in the same change. Never
+commit signer keys, seeds, or vault exports to the repository.
+
+### Testing
+
+`contracts/escrow/src/lib.rs` includes tests covering single-key rejection and
+M-of-N approval for `upgrade`. Run them with `npm run contract:test` before
+every release.
 
 ---
 
@@ -374,25 +527,47 @@ GitHub secrets (`STELLAR_ESCROW_CONTRACT_ID`). Redeploy the Next.js application.
 ## 9. Rollback
 
 The `upgrade` function replaces the contract's WASM in-place and is **not
-automatically reversible**. To roll back:
+automatically reversible**. Rollback is a manual, two-maintainer operation.
+
+### 9a. When to roll back
+
+Trigger a rollback if any of the following occur after a mainnet release:
 
 1. Locate the previous WASM hash in the provenance record (§6).
 2. Confirm the old WASM was uploaded to the network (it must have a valid hash).
-3. Call `upgrade` again with the previous WASM hash:
+3. Collect M-of-N multi-sig approvals as described in §7a, then call `upgrade`
+   again with the previous WASM hash:
 
 ```bash
 stellar contract invoke \
-  --network <testnet|mainnet> \
+  --network mainnet \
   --source <STELLAR_SERVER_SECRET_KEY> \
   --id <CONTRACT_ID> \
   -- upgrade \
   --new_wasm_hash <PREVIOUS_WASM_HASH>
 ```
 
+6. **Verify.** Confirm `wasm_hash` now equals `<PREVIOUS_WASM_HASH>` and that
+   the `upgraded` event was emitted:
+
+```bash
+stellar contract info --network mainnet --id <CONTRACT_ID>
+```
+
+7. **Re-run the smoke test** (`npm run contract:smoke`) against mainnet and
+   confirm it passes.
+8. **Update records.** Append a rollback entry to `deployments.log` and update
+   the provenance table (§6) with the rollback date, hash, and approvers.
+
+### 9c. Rollback when no previous WASM hash exists
+
+If the old WASM was never uploaded as a standalone hash, you cannot roll back
+in place. Instead, redeploy the previous contract version and follow the
+breaking-change migration procedure (§8) to point the application at the
+restored contract.
+
 **Always record the current WASM hash before upgrading** so rollback is
-possible. If the old WASM was never uploaded as a standalone hash, you cannot
-roll back without redeploying a new contract and running the breaking-change
-migration procedure (§8).
+possible.
 
 ---
 

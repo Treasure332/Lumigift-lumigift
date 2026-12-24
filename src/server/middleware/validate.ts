@@ -17,7 +17,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { ZodSchema, ZodError } from "zod";
+import { z, ZodError } from "zod";
 import type { ApiError } from "@/types";
 import { ERROR_CODES } from "@/server/errors";
 
@@ -56,6 +56,24 @@ function formatZodErrors(err: ZodError): Record<string, string> {
   return out;
 }
 
+/** Builds the shared 400 response for a schema failure. */
+function validationFailure(err: ZodError): ValidationFailure {
+  const fieldErrors = formatZodErrors(err);
+  return {
+    success: false,
+    response: NextResponse.json<ApiError & { fieldErrors?: Record<string, string> }>(
+      {
+        success: false,
+        // Use the first field error as the top-level message for API consumers
+        error: Object.values(fieldErrors)[0] ?? "Validation failed.",
+        code: ERROR_CODES.VALIDATION_ERROR,
+        fieldErrors,
+      },
+      { status: 400 }
+    ),
+  };
+}
+
 // ─── Core validation helper ───────────────────────────────────────────────────
 
 /**
@@ -74,11 +92,11 @@ function formatZodErrors(err: ZodError): Record<string, string> {
  * @param schema A Zod schema to validate against.
  * @returns A discriminated {@link ValidationResult}.
  */
-export async function validateBody<T>(
+export async function validateBody<S extends z.ZodTypeAny>(
   req: NextRequest,
-  schema: ZodSchema<T>,
+  schema: S,
   additionalFields: Record<string, unknown> = {}
-): Promise<ValidationResult<T>> {
+): Promise<ValidationResult<z.output<S>>> {
   // ── 1. Parse JSON ──────────────────────────────────────────────────────────
   let raw: unknown;
   try {
@@ -115,24 +133,27 @@ export async function validateBody<T>(
   // ── 2. Validate against schema ────────────────────────────────────────────
   const parsed = schema.safeParse({ ...raw, ...additionalFields });
 
-  if (!parsed.success) {
-    const fieldErrors = formatZodErrors(parsed.error);
-    // Use the first field error as the top-level message for API consumers
-    const firstMessage = Object.values(fieldErrors)[0] ?? "Validation failed.";
+  if (!parsed.success) return validationFailure(parsed.error);
 
-    return {
-      success: false,
-      response: NextResponse.json<ApiError & { fieldErrors?: Record<string, string> }>(
-        {
-          success: false,
-          error: firstMessage,
-          code: ERROR_CODES.VALIDATION_ERROR,
-          fieldErrors,
-        },
-        { status: 400 }
-      ),
-    };
-  }
+  return { success: true, data: parsed.data };
+}
+
+/**
+ * Validates query parameters against a Zod schema, returning the same `400`
+ * field-level error format as {@link validateBody}.
+ *
+ * Empty parameters (`?status=`) are treated as absent. Accepts a plain object
+ * for routes that need to alias parameter names first.
+ */
+export function validateQuery<S extends z.ZodTypeAny>(
+  params: URLSearchParams | Record<string, string | undefined>,
+  schema: S
+): ValidationResult<z.output<S>> {
+  const entries =
+    params instanceof URLSearchParams ? [...params.entries()] : Object.entries(params);
+  const parsed = schema.safeParse(Object.fromEntries(entries.filter(([, value]) => value)));
+
+  if (!parsed.success) return validationFailure(parsed.error);
 
   return { success: true, data: parsed.data };
 }

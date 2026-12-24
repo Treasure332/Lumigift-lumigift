@@ -9,7 +9,7 @@ import type { ApiResponse } from "@/types";
 import type { GiftReaction } from "@/server/services/reaction.service";
 
 /**
- * POST /api/v1/gifts/:id/reaction — recipient sends a one-time emoji reaction
+ * POST /api/v1/gifts/:id/reaction — recipient sends or updates an emoji reaction
  * and optional thank-you note after claiming (issue #343).
  */
 export const POST = withErrorHandler(
@@ -44,16 +44,10 @@ export const POST = withErrorHandler(
     }
 
     const reaction = await createReaction(gift, validation.data.emoji, validation.data.message);
-    if (!reaction) {
-      return NextResponse.json<ApiResponse<never>>(
-        { success: false, error: "You have already reacted to this gift" },
-        { status: 409 }
-      );
-    }
 
     return NextResponse.json<ApiResponse<GiftReaction>>(
       { success: true, data: reaction },
-      { status: 201 }
+      { status: 200 }
     );
   })
 );

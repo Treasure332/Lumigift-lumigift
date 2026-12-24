@@ -5,7 +5,7 @@ import * as Sentry from "@sentry/nextjs";
 import { authOptions } from "@/lib/auth";
 import { ApiError } from "@/types";
 import { requestLogger, getCorrelationId } from "@/lib/logger";
-import { mapError } from "@/server/errors";
+import { ERROR_CODES, QUERY_TIMEOUT_RETRY_AFTER_SECONDS, mapError } from "@/server/errors";
 
 // Re-export error primitives so route handlers can import from one place
 export { AppError } from "@/server/errors";
@@ -15,7 +15,7 @@ export { ERROR_CODES } from "@/server/errors";
 export { withCsrf } from "@/lib/csrf";
 
 // Re-export validation helper so callers can import from one place
-export { validateBody } from "./validate";
+export { validateBody, validateQuery } from "./validate";
 export type { ValidationResult, ValidationSuccess, ValidationFailure } from "./validate";
 
 type Handler = (_req: NextRequest, _context?: unknown) => Promise<NextResponse>;
@@ -107,8 +107,16 @@ export function withErrorHandler(handler: Handler): Handler {
           // requestId in the body lets clients report issues by quoting one ID
           requestId,
         } as ApiError & { requestId: string },
-        { status: mapped.status }
+        {
+          status: mapped.status,
+          ...(mapped.retryAfterSeconds !== undefined
+            ? { headers: { "Retry-After": String(mapped.retryAfterSeconds) } }
+            : {}),
+        }
       );
+      if (mapped.code === ERROR_CODES.QUERY_TIMEOUT) {
+        res.headers.set("Retry-After", String(QUERY_TIMEOUT_RETRY_AFTER_SECONDS));
+      }
       attachRequestHeaders(res, requestId);
       return res;
     }

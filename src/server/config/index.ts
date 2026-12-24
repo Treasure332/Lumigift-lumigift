@@ -50,11 +50,16 @@ export const serverConfig = {
     poolMax: env.DB_POOL_MAX,
     idleTimeoutMs: env.DB_IDLE_TIMEOUT_MS,
     connectionTimeoutMs: env.DB_CONNECTION_TIMEOUT_MS,
+    // Server-side cap on any single statement (issue #704)
+    statementTimeoutMs: env.DATABASE_STATEMENT_TIMEOUT_MS,
   },
   giftLimits: {
     minAmountNgn: env.GIFT_MIN_AMOUNT_NGN,
     maxAmountNgn: env.GIFT_MAX_AMOUNT_NGN,
     dailyLimitNgn: env.GIFT_DAILY_LIMIT_NGN,
+  },
+  businessGiftLimits: {
+    maxAmountNgn: env.BUSINESS_MAX_GIFT_AMOUNT_NGN,
   },
   giftExpiry: {
     gracePeriodDays: env.GIFT_EXPIRY_GRACE_PERIOD_DAYS,

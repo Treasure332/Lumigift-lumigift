@@ -51,6 +51,7 @@ function buildTransport() {
   return undefined; // plain JSON to stdout in production
 }
 
+/** Root application logger (pino). Level comes from `LOG_LEVEL`; pretty-printed in development, JSON in production. */
 export const logger = pino(
   {
     level: process.env.LOG_LEVEL ?? (isDev ? "debug" : "info"),
