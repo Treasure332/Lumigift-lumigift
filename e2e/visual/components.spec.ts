@@ -249,3 +249,64 @@ test("GiftDetail — loading skeleton", async ({ page }) => {
   await expect(skeleton).toBeVisible();
   await expect(skeleton).toHaveScreenshot("gift-detail-loading.png");
 });
+
+// ─── RTL layout (Issue #645) ──────────────────────────────────────────────────
+
+/**
+ * RTL layout snapshots.
+ *
+ * Sets `dir="rtl"` on the root `<html>` element before the page renders so
+ * that logical CSS properties (inline-start/inline-end, margin-inline-*, etc.)
+ * are exercised in a right-to-left writing direction. This guards against
+ * regressions where physical `left`/`right` properties are reintroduced.
+ *
+ * Snapshots are committed to e2e/visual/__snapshots__/ alongside the LTR ones.
+ */
+async function enableRtl(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    document.documentElement.setAttribute("dir", "rtl");
+  });
+}
+
+test("RTL — Navbar", async ({ page }) => {
+  await freezeClock(page);
+  await enableRtl(page);
+  await page.goto("/");
+  const navbar = page.locator("header");
+  await expect(navbar).toHaveScreenshot("navbar-rtl.png");
+});
+
+test("RTL — GiftCard locked state", async ({ page }) => {
+  await freezeClock(page);
+  await enableRtl(page);
+
+  await page.route(`**/api/v1/gifts/${GIFT_LOCKED.id}`, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(giftApiResponse(GIFT_LOCKED)),
+    })
+  );
+
+  await page.goto(`/gifts/${GIFT_LOCKED.id}`);
+  const card = page.locator("article").first();
+  await expect(card).toHaveScreenshot("gift-card-locked-rtl.png");
+});
+
+test("RTL — dashboard", async ({ page }) => {
+  await freezeClock(page);
+  await enableRtl(page);
+  await page.route("**/api/auth/session", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        user: { id: "seed-user-1", phone: "+2348011111111" },
+        expires: new Date(VISUAL_SEED_EPOCH + 86_400_000).toISOString(),
+      }),
+    })
+  );
+  await page.goto("/dashboard");
+  const main = page.locator("main").first();
+  await expect(main).toHaveScreenshot("dashboard-rtl.png");
+});

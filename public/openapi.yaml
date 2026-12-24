@@ -60,7 +60,7 @@ tags:
   - name: Cron
     description: Internal scheduler endpoints (Bearer token required)
   - name: Admin
-    description: Admin-only gift management and audit log access
+    description: Admin-only gift management, audit log access, and moderation
   - name: Health
     description: Service health check
 
@@ -373,8 +373,6 @@ paths:
       description: |
         Transfers the locked USDC to the recipient's Stellar address.
         Requires the gift to be in `locked` status and past its unlock time.
-        This endpoint is unauthenticated — the claim is authorised by knowledge
-        of the gift ID and the recipient's Stellar key.
       parameters:
         - $ref: "#/components/parameters/GiftId"
       requestBody:
@@ -1057,6 +1055,510 @@ paths:
       responses:
         "200":
           description: Indexing run complete
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/admin/gifts/export:
+    get:
+      tags: [Admin]
+      summary: Export gifts as CSV
+      description: |
+        Streams a CSV export of gifts matching the supplied filters.
+        Requires an authenticated admin session; non-admin requests receive 403.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/GiftStatus"
+          description: Filter by gift status.
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date-time
+          description: Filter gifts created at or after this ISO timestamp (inclusive).
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date-time
+          description: Filter gifts created at or before this ISO timestamp (inclusive).
+        - name: search
+          in: query
+          schema:
+            type: string
+          description: Case-insensitive match on recipient name.
+      responses:
+        "200":
+          description: CSV export of matching gifts
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+            Content-Disposition:
+              schema:
+                type: string
+              description: Attachment filename for the export.
+          content:
+            text/csv:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/admin/stats:
+    get:
+      tags: [Admin]
+      summary: Get platform statistics
+      description: Returns aggregate gift and payment metrics. Requires an authenticated admin session.
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: Platform statistics
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/AdminStats"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/admin/users:
+    get:
+      tags: [Admin]
+      summary: List users for administrators
+      description: Returns a cursor-paginated list of users. Requires an authenticated admin session.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: search
+          in: query
+          schema:
+            type: string
+          description: Case-insensitive search on phone or name.
+        - name: cursor
+          in: query
+          schema:
+            type: string
+          description: User ID returned as `nextCursor` by the previous page.
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            maximum: 100
+            default: 20
+      responses:
+        "200":
+          description: User page
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/AdminUserPage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/admin/users/{id}:
+    get:
+      tags: [Admin]
+      summary: Get a user by ID for administrators
+      description: Returns the full user record. Requires an authenticated admin session.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: User found
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/AdminUser"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/gifts/{id}/remind:
+    post:
+      tags: [Gifts]
+      summary: Send a reminder to the recipient
+      description: |
+        Sends an SMS reminder to the gift recipient. Only the sender may trigger
+        a reminder, and only for gifts in `locked` or `unlocked` status.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/GiftId"
+      responses:
+        "200":
+          description: Reminder queued
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/gifts/{id}/receipt:
+    get:
+      tags: [Gifts]
+      summary: Get a gift receipt
+      description: Returns a receipt for a claimed gift. Only the sender may access it.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/GiftId"
+      responses:
+        "200":
+          description: Gift receipt
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/GiftReceipt"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/gifts/{id}/messages:
+    get:
+      tags: [Gifts]
+      summary: List messages attached to a gift
+      description: Returns the message thread for a gift. Accessible to the sender and the recipient.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/GiftId"
+      responses:
+        "200":
+          description: Gift messages
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/GiftMessage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+    post:
+      tags: [Gifts]
+      summary: Post a message to a gift
+      description: Adds a message to the gift thread. Accessible to the sender and the recipient.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/GiftId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [body]
+              properties:
+                body:
+                  type: string
+                  minLength: 1
+                  maxLength: 1000
+      responses:
+        "201":
+          description: Message created
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/GiftMessage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/messages/{id}/report:
+    post:
+      tags: [Gifts]
+      summary: Report a gift message
+      description: Flags a message for moderation review.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Message identifier
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason:
+                  type: string
+                  maxLength: 500
+      responses:
+        "201":
+          description: Report created
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/MessageReport"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/notifications:
+    get:
+      tags: [Auth]
+      summary: List notifications for the authenticated user
+      description: Returns the current user's notifications, newest first.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: unreadOnly
+          in: query
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: Notification list
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/Notification"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/notifications/{id}/read:
+    post:
+      tags: [Auth]
+      summary: Mark a notification as read
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Notification marked read
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/account/export:
+    get:
+      tags: [Auth]
+      summary: Request a data export
+      description: Returns the authenticated user's data as a downloadable JSON archive.
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: User data export
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/account/delete:
+    post:
+      tags: [Auth]
+      summary: Request account deletion
+      description: |
+        Schedules deletion of the authenticated user's account and associated data.
+        Requires a CSRF token.
+      security:
+        - sessionCookie: []
+        - csrfToken: []
+      responses:
+        "200":
+          description: Deletion scheduled
+          headers:
+            X-API-Version:
+              $ref: "#/components/headers/X-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/cron/cleanup:
+    get:
+      tags: [Cron]
+      summary: Clean up expired sessions and stale records
+      description: Deletes expired sessions, OTPs, and other stale records. Requires `Authorization: Bearer <CRON_SECRET>`.
+      security:
+        - cronBearer: []
+      responses:
+        "200":
+          description: Cleanup run complete
           headers:
             X-API-Version:
               $ref: "#/components/headers/X-API-Version"
@@ -1070,12 +1572,10 @@ paths:
                       data:
                         type: object
                         properties:
-                          indexed:
+                          deleted:
                             type: integer
-                            description: Number of contract events persisted in this run
                           durationMs:
                             type: integer
-                            description: Wall-clock time of the run in milliseconds
         "401":
           $ref: "#/components/responses/Unauthorized"
         "500":
@@ -1090,8 +1590,6 @@ components:
       description: |
         NextAuth.js session cookie obtained after completing the phone OTP flow.
         Valid for 30 days. Renews automatically on activity.
-        Admin endpoints additionally require the session user to hold the
-        `admin` role — a valid session without that role returns `403 FORBIDDEN`.
     csrfToken:
       type: apiKey
       in: header
@@ -1099,14 +1597,19 @@ components:
       description: |
         Signed CSRF token required on all state-mutating requests (POST, PUT, DELETE).
         Obtain from `GET /api/v1/csrf`. Expires after 1 hour.
-        Webhook endpoints (`/api/v1/payments`, `/api/v1/payments/stripe/webhook`)
-        are exempt — they are authenticated by provider signature instead.
     cronBearer:
       type: http
       scheme: bearer
       description: |
         Static secret set in the `CRON_SECRET` environment variable.
         Include as `Authorization: Bearer <CRON_SECRET>` on cron endpoint requests.
+    adminSession:
+      type: apiKey
+      in: cookie
+      name: next-auth.session-token
+      description: |
+        Admin endpoints require a valid NextAuth.js session cookie whose user
+        has the `admin` role. Non-admin sessions receive `403 FORBIDDEN`.
 
   headers:
     X-API-Version:
@@ -1114,8 +1617,8 @@ components:
         Current API version number. Clients should assert this matches the version
         they were built against. A change in major version indicates breaking changes.
       schema:
-        type: string
-        example: v1
+        type: integer
+        example: 1
 
   parameters:
     GiftId:
@@ -1261,45 +1764,11 @@ components:
         - expired
       example: locked
 
-    GiftStatusTransition:
-      type: object
-      description: |
-        Allowed lifecycle transitions for a gift. Any transition not listed here
-        is rejected with `409 INVALID_TRANSITION`.
-      properties:
-        draft:
-          type: array
-          items:
-            $ref: "#/components/schemas/GiftStatus"
-          example: [pending_payment, cancelled]
-        pending_payment:
-          type: array
-          items:
-            $ref: "#/components/schemas/GiftStatus"
-          example: [funded, cancelled]
-        funded:
-          type: array
-          items:
-            $ref: "#/components/schemas/GiftStatus"
-          example: [locked]
-        locked:
-          type: array
-          items:
-            $ref: "#/components/schemas/GiftStatus"
-          example: [unlocked, cancelled]
-        unlocked:
-          type: array
-          items:
-            $ref: "#/components/schemas/GiftStatus"
-          example: [claimed, expired]
-
     PublicGift:
       type: object
       description: |
         Safe public view of a gift — excludes sender PII and internal fields.
         Returned by the unauthenticated GET /api/v1/gifts/{id} endpoint.
-        Never includes `senderId`, `recipientPhoneHash`, `recipientEmail`,
-        `contractId`, or transaction hashes.
       required:
         - id
         - recipientName
@@ -1391,6 +1860,114 @@ components:
         nextCursor:
           type: string
           nullable: true
+        prevCursor:
+          type: string
+          nullable: true
+        page:
+          type: integer
+        pageSize:
+          type: integer
+
+    AdminStats:
+      type: object
+      required: [totalGifts, totalVolumeNgn, claimedGifts, activeGifts]
+      properties:
+        totalGifts:
+          type: integer
+        totalVolumeNgn:
+          type: number
+        claimedGifts:
+          type: integer
+        activeGifts:
+          type: integer
+        byStatus:
+          type: object
+          additionalProperties:
+            type: integer
+
+    AdminUser:
+      type: object
+      required: [id, phone, role, createdAt]
+      properties:
+        id:
+          type: string
+        phone:
+          type: string
+          example: "+2348012345678"
+        name:
+          type: string
+          nullable: true
+        role:
+          type: string
+          enum: [user, admin]
+        createdAt:
+          type: string
+          format: date-time
+
+    AdminUserPage:
+      type: object
+      required: [users, nextCursor]
+      properties:
+        users:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdminUser"
+        nextCursor:
+          type: string
+          nullable: true
+
+    GiftReceipt:
+      type: object
+      required: [giftId, amountNgn, amountUsdc, claimedAt, txHash]
+      properties:
+        giftId:
+          type: string
+          format: uuid
+        amountNgn:
+          type: number
+        amountUsdc:
+          type: string
+        claimedAt:
+          type: string
+          format: date-time
+        txHash:
+          type: string
+
+    GiftMessage:
+      type: object
+      required: [id, giftId, senderId, body, createdAt]
+      properties:
+        id:
+          type: string
+        giftId:
+          type: string
+          format: uuid
+        senderId:
+          type: string
+        body:
+          type: string
+          maxLength: 1000
+        createdAt:
+          type: string
+          format: date-time
+
+    Notification:
+      type: object
+      required: [id, type, read, createdAt]
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+          enum: [gift_locked, gift_unlocked, gift_claimed, gift_expired, reminder]
+        read:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        payload:
+          type: object
+          additionalProperties: true
 
     AuditEventType:
       type: string
@@ -1468,7 +2045,6 @@ components:
 
     ReconcileResult:
       type: object
-      description: Outcome of a Paystack reconciliation run over pending gifts.
       required: [inspected, recovered, failed, pending, deadLettered, errors, durationMs, deadLetteredTotal]
       properties:
         inspected:
@@ -1609,14 +2185,6 @@ components:
           schema:
             type: integer
           description: Seconds until the rate limit resets
-        X-RateLimit-Limit:
-          schema:
-            type: integer
-          description: Request quota for the current window
-        X-RateLimit-Remaining:
-          schema:
-            type: integer
-          description: Requests remaining in the current window
       content:
         application/json:
           schema:
@@ -1631,10 +2199,6 @@ components:
       headers:
         X-API-Version:
           $ref: "#/components/headers/X-API-Version"
-        x-correlation-id:
-          schema:
-            type: string
-          description: Request trace ID — include in bug reports
       content:
         application/json:
           schema:
@@ -1643,4 +2207,3 @@ components:
             success: false
             error: "Internal server error"
             code: INTERNAL_ERROR
-            correlationId: "req_01HXY4Z8ABCD"

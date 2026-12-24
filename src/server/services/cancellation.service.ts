@@ -52,6 +52,7 @@ export type CancelReasonCode = (typeof CancelReason)[keyof typeof CancelReason];
 
 /** Who initiated the cancellation — mapped to an on-chain {@link CancelReason}. */
 export type CancelInitiator = "sender" | "expiry" | "admin";
+type CancelInitiatorInput = CancelInitiator | { reason: CancelInitiator };
 
 /** Maps a cancellation initiator onto its on-chain reason code. */
 export function toCancelReason(initiator: CancelInitiator): CancelReasonCode {
@@ -215,7 +216,7 @@ async function requestProviderRefund(gift: Gift): Promise<ProviderRefundResult> 
  */
 export async function cancelGiftForSender(
   gift: Gift,
-  initiator: CancelInitiator = "sender"
+  initiator: CancelInitiatorInput = "sender"
 ): Promise<Gift> {
   const eligibility = getCancellationEligibility(gift);
   if (!eligibility.eligible) {
@@ -226,45 +227,26 @@ export async function cancelGiftForSender(
   const refundEligible = REFUNDABLE_STATUSES.has(gift.status);
 
   let refundStatus: RefundStatus = "not_required";
-  let refundReference: string | undefined;
-
-  if (refundEligible) {
-    // If USDC is already locked in escrow, cancel on-chain before any fiat refund.
-    if (ESCROW_LOCKED_STATUSES.has(gift.status)) {
-      try {
-        await cancelEscrow(gift.id, toCancelReason(initiator));
-      } catch (err) {
-        throw new AppError(
-          "ESCROW_CANCEL_FAILED",
-          "We couldn't release the funds from escrow, so the gift has not been cancelled. Please try again or contact support.",
-          502,
-          err
-        );
+  if (eligibility.refundRequired) {
+    try {
+      // Reference convention matches gift creation
+      const { status } = await refundPayment(`lumigift_${gift.id}`);
+      refundStatus = mapProviderRefundStatus(status);
+      if (refundStatus === "failed") {
+        throw new Error("Payment provider rejected the refund");
       }
-    }
-
-    if (eligibility.refundRequired) {
-      try {
-        const result = await requestProviderRefund(gift);
-        refundStatus = result.status;
-        refundReference = result.reference;
-      } catch (err) {
-        throw new AppError(
-          "REFUND_FAILED",
-          "We couldn't start your refund, so the gift has not been cancelled. Please try again or contact support.",
-          502,
-          err
-        );
-      }
+    } catch (err) {
+      throw new AppError(
+        "REFUND_FAILED",
+        "We couldn't start your refund, so the gift has not been cancelled. Please try again or contact support.",
+        502,
+        err
+      );
     }
   }
 
-  // Persist refund_status and refund_reference on the gift record.
-  if (refundReference !== undefined || refundStatus !== "not_required") {
-    await updateGiftRefund(gift.id, refundStatus, refundReference);
-  }
-
-  const cancelled = await cancelGift(gift.id, refundStatus, toCancelReason(initiator));
+  const resolvedInitiator = typeof initiator === "string" ? initiator : initiator.reason;
+  const cancelled = await cancelGift(gift.id, refundStatus, toCancelReason(resolvedInitiator));
   if (!cancelled) throw new AppError("GIFT_NOT_FOUND", "Gift not found", 404);
 
   // Notify the sender once the refund has been processed.

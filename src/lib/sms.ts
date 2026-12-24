@@ -173,10 +173,7 @@ class TermiiCircuitBreaker {
    */
   recordFailure(): boolean {
     const now = Date.now();
-    if (
-      this.lastFailureTime &&
-      now - this.lastFailureTime <= this.windowMs
-    ) {
+    if (this.lastFailureTime && now - this.lastFailureTime <= this.windowMs) {
       this.failureCount += 1;
     } else {
       this.failureCount = 1;
@@ -226,12 +223,9 @@ function extractTermiiError(error: unknown): {
 async function sendWithRetry(payload: unknown): Promise<void> {
   if (!circuitBreaker.isClosed()) {
     const error = new Error(
-      "SMS delivery is temporarily unavailable. Please try again in a minute.",
+      "SMS delivery is temporarily unavailable. Please try again in a minute."
     );
-    console.error(
-      "[termii] circuit breaker open, refusing send",
-      extractTermiiError(error),
-    );
+    console.error("[termii] circuit breaker open, refusing send", extractTermiiError(error));
     throw error;
   }
 
@@ -245,10 +239,7 @@ async function sendWithRetry(payload: unknown): Promise<void> {
       return;
     } catch (error) {
       lastError = extractTermiiError(error);
-      console.error(
-        `[termii] send attempt ${attempt + 1}/3 failed`,
-        lastError,
-      );
+      console.error(`[termii] send attempt ${attempt + 1}/3 failed`, lastError);
 
       const isTransient =
         lastError.status === undefined ||
@@ -267,7 +258,7 @@ async function sendWithRetry(payload: unknown): Promise<void> {
   const opened = circuitBreaker.recordFailure();
 
   throw new Error(
-    `Failed to send SMS after 3 attempts. ${lastError?.body ? String(lastError.body) : "no response"}`,
+    `Failed to send SMS after 3 attempts. ${lastError?.body ? String(lastError.body) : "no response"}`
   );
 }
 
@@ -333,12 +324,12 @@ export async function sendOtp(
 
 /**
  * Sends a gift invitation SMS to an unregistered recipient.
- * The invitation includes a link to claim the gift after registering.
+ * The invitation link carries a signed JWT; opening it starts the phone-OTP
+ * claim flow, so no account needs to exist beforehand (issue #723).
  *
  * @param phone - E.164-formatted destination phone number.
- * @param invitationToken - The invitation token for the gift.
- * @param recipientName - The name of the person sending the gift.
- * @param locale - Optional locale for the SMS template (defaults to `en`).
+ * @param invitationToken - The signed invitation JWT for the gift.
+ * @param senderName - The name of the person sending the gift.
  * @returns Resolves when the SMS has been dispatched to Termii.
  * @throws If the Termii API returns a non-2xx response after retries.
  */
@@ -348,13 +339,15 @@ export async function sendGiftInvitation(
   senderName: string,
   locale?: SmsLocale
 ): Promise<void> {
-  const claimLink = `${serverConfig.app.url}/auth/register?invitation=${encodeURIComponent(invitationToken)}`;
-  const lang = resolveLocale(locale);
+  const claimLink = `${serverConfig.app.url}/claim/${encodeURIComponent(invitationToken)}`;
 
   await sendWithRetry({
     to: phone,
     from: serverConfig.termii.senderId,
-    sms: smsTemplates.giftInvitation[lang]({ senderName, claimLink }),
+    sms:
+      `${senderName} sent you a gift on Lumigift! 🎁\n` +
+      `Claim it with your phone number: ${claimLink}\n` +
+      `Link is valid for 7 days and works once.`,
     type: "plain",
     channel: "generic",
     api_key: serverConfig.termii.apiKey,
@@ -398,6 +391,22 @@ export async function sendGiftClaimedAlert(
   });
 }
 
+/** Notifies a gift sender when the recipient reacts to their gift. */
+export async function sendGiftReactionNotification(
+  phone: string,
+  recipientName: string,
+  emoji: string
+): Promise<void> {
+  await sendWithRetry({
+    to: phone,
+    from: serverConfig.termii.senderId,
+    sms: `Lumigift: ${recipientName} reacted ${emoji} to your gift.`,
+    type: "plain",
+    channel: "generic",
+    api_key: serverConfig.termii.apiKey,
+  });
+}
+
 /**
  * Notifies the recipient that their gift escrow has been funded on-chain
  * (dispatched from the Stellar event indexer, issue #517).
@@ -416,6 +425,27 @@ export async function sendGiftFundedAlert(
     to: phone,
     from: serverConfig.termii.senderId,
     sms: smsTemplates.giftFundedAlert[lang]({ amountUsdc }),
+    type: "plain",
+    channel: "generic",
+    api_key: serverConfig.termii.apiKey,
+  });
+}
+
+export async function sendGiftClaimReminder(
+  phone: string,
+  giftId: string,
+  amountUsdc: string,
+  reminderNumber: 1 | 2
+): Promise<void> {
+  const claimLink = `${serverConfig.app.url}/gifts/${encodeURIComponent(giftId)}`;
+  const urgency =
+    reminderNumber === 1
+      ? "Your gift is still waiting for you."
+      : "This is your second reminder to claim your gift.";
+  await sendWithRetry({
+    to: phone,
+    from: serverConfig.termii.senderId,
+    sms: `Lumigift: ${urgency} Your ${amountUsdc} USDC gift is ready to claim: ${claimLink}`,
     type: "plain",
     channel: "generic",
     api_key: serverConfig.termii.apiKey,
@@ -445,6 +475,10 @@ export async function sendAccountDeletionAlert(
   });
 }
 
+/**
+ * Sent when a gift expires without being claimed. Tells the recipient the
+ * claim deadline before the funds are refunded to the sender.
+ */
 export async function sendExpiryGraceReminder(
   phone: string,
   amountUsdc: string,

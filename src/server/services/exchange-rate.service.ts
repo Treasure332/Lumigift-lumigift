@@ -5,20 +5,32 @@ import { incrementFunnelCounter } from "@/lib/metrics";
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 const CACHE_KEY = "rate:NGN:USDC";
-/** Primary cache TTL — rate is "fresh" for 60 s. */
-const CACHE_TTL_SEC = 60;
+/** Primary cache TTL — rate is "fresh" for 5 minutes. */
+const CACHE_TTL_SEC = 300; // 5 minutes
 /** Stale cache is written alongside the primary key and has a longer TTL. */
 const STALE_CACHE_TTL_SEC = 3600; // 1 hour
-/** Hard ceiling: reject any stale rate older than 30 minutes. */
-const MAX_STALE_AGE_SEC = 1800; // 30 minutes
+/** Default hard ceiling: reject any stale rate older than 30 minutes. */
+const DEFAULT_MAX_STALE_AGE_SEC = 1800; // 30 minutes
 /** Key that stores the Unix timestamp when the stale value was written. */
 const STALE_TIMESTAMP_KEY = `${CACHE_KEY}:stale:ts`;
-/** Hardcoded last-resort rate — only used when no stale rate exists at all. */
-const FALLBACK_RATE = 1600;
 /** Locked rate per-gift TTL. */
 const LOCKED_RATE_TTL_SEC = 300; // 5 minutes
 /** Max tolerated slippage between lock time and claim time. */
 const MAX_SLIPPAGE_PERCENT = 1;
+/** How long fallback may be used before an operational alert fires. */
+const FALLBACK_ALERT_AFTER_MS = 2 * 60_000; // 2 minutes
+
+/**
+ * Reads the staleness threshold from `EXCHANGE_RATE_MAX_STALE_SECONDS`,
+ * falling back to 30 minutes when unset or invalid.
+ */
+function getMaxStaleAgeSec(): number {
+  const raw = process.env.EXCHANGE_RATE_MAX_STALE_SECONDS;
+  if (raw === undefined || raw === "") return DEFAULT_MAX_STALE_AGE_SEC;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_MAX_STALE_AGE_SEC;
+  return parsed;
+}
 
 /** Fetch timeout for each Horizon request (5 s). */
 const FETCH_TIMEOUT_MS = 5_000;
@@ -138,12 +150,25 @@ function incrementCircuitMetric(event: "open" | "close"): void {
 /** Thrown when a rate is stale beyond the configured maximum age policy. */
 export class StaleRateError extends Error {
   readonly code = "STALE_RATE_EXCEEDED";
-  constructor(ageSeconds: number) {
+  /** HTTP status callers should map this error to. */
+  readonly status = 503;
+  constructor(ageSeconds: number, maxAgeSeconds: number = getMaxStaleAgeSec()) {
     super(
-      `Exchange rate is stale by ${ageSeconds}s, which exceeds the ${MAX_STALE_AGE_SEC}s policy. ` +
+      `Exchange rate is stale by ${ageSeconds}s, which exceeds the ${maxAgeSeconds}s policy. ` +
         `Action: check Horizon and fallback provider connectivity.`
     );
     this.name = "StaleRateError";
+  }
+}
+
+/** Thrown when no usable rate exists at all (no cache and all providers failed). */
+export class RateUnavailableError extends Error {
+  readonly code = "RATE_UNAVAILABLE";
+  /** HTTP status callers should map this error to. */
+  readonly status = 503;
+  constructor(message = "Exchange rate is unavailable: no cached rate and all providers failed.") {
+    super(message);
+    this.name = "RateUnavailableError";
   }
 }
 
@@ -271,7 +296,7 @@ async function cacheRate(redis: Awaited<ReturnType<typeof getRedisClient>>, rate
 }
 
 /**
- * Reads the stale cache and enforces the MAX_STALE_AGE_SEC policy.
+ * Reads the stale cache and enforces the configurable staleness policy.
  * Returns the stale rate if within policy, throws {@link StaleRateError} if too old,
  * or returns null if no stale entry exists.
  */
@@ -285,15 +310,61 @@ async function getValidStaleRate(
 
   if (!staleStr) return null;
 
+  const maxStaleAgeSec = getMaxStaleAgeSec();
+
   if (tsStr) {
     const writtenAt = parseInt(tsStr, 10);
     const ageSeconds = Math.floor(Date.now() / 1000) - writtenAt;
-    if (ageSeconds > MAX_STALE_AGE_SEC) {
-      throw new StaleRateError(ageSeconds);
+    if (ageSeconds > maxStaleAgeSec) {
+      throw new StaleRateError(ageSeconds, maxStaleAgeSec);
     }
   }
 
   return parseFloat(staleStr);
+}
+
+// ─── Fallback alerting ────────────────────────────────────────────────────────
+
+/** Timestamp (ms) when the current consecutive fallback streak began, or null. */
+let fallbackStartedAt: number | null = null;
+/** Whether the alert has already fired for the current fallback streak. */
+let fallbackAlertFired = false;
+
+/**
+ * Records that a stale/fallback rate was served and fires an alert once
+ * fallback has been used continuously for more than 2 minutes.
+ */
+function recordFallbackUsage(): void {
+  const now = Date.now();
+  if (fallbackStartedAt === null) {
+    fallbackStartedAt = now;
+    fallbackAlertFired = false;
+    return;
+  }
+  if (!fallbackAlertFired && now - fallbackStartedAt >= FALLBACK_ALERT_AFTER_MS) {
+    fallbackAlertFired = true;
+    console.error(
+      "[exchange-rate] ALERT: serving stale/fallback exchange rate for over 2 minutes",
+      { fallbackStartedAt: new Date(fallbackStartedAt).toISOString() }
+    );
+    try {
+      incrementFunnelCounter?.("exchange_rate_fallback_alert");
+    } catch {
+      // never let a metrics hiccup block the request
+    }
+  }
+}
+
+/** Resets the fallback streak after a fresh rate is obtained. */
+function recordFreshRate(): void {
+  fallbackStartedAt = null;
+  fallbackAlertFired = false;
+}
+
+/** Exposed for tests: resets fallback alert tracking state. */
+export function resetFallbackAlertState(): void {
+  fallbackStartedAt = null;
+  fallbackAlertFired = false;
 }
 
 // ─── Public API ───────────────────────────────────────────────────────────────
@@ -301,13 +372,14 @@ async function getValidStaleRate(
 /**
  * Returns the NGN/USDC exchange rate using a multi-layer resilience strategy:
  *
- * 1. **Cache hit** — fresh rate from Redis (TTL 60 s), returned immediately.
+ * 1. **Cache hit** — fresh rate from Redis (TTL 5 min), returned immediately.
  * 2. **Horizon** — up to 3 attempts with exponential backoff and a 5 s timeout.
  * 3. **Fallback provider** — Coingecko, same retry policy, if Horizon fails.
- * 4. **Stale cache** — last known good rate, subject to a 30-minute age limit.
- * 5. **Hardcoded fallback** — 1 600 NGN/USDC, used only if no stale rate exists.
+ * 4. **Stale cache** — last known good rate, subject to the configurable
+ *    `EXCHANGE_RATE_MAX_STALE_SECONDS` age limit (default 30 minutes).
  *
- * @throws {StaleRateError} If the only available rate is stale beyond 30 minutes.
+ * @throws {StaleRateError} If the only available rate is stale beyond the policy.
+ * @throws {RateUnavailableError} If no cached rate exists and all providers fail.
  * @returns An {@link ExchangeRateResult} with the rate, staleness flag, and source.
  */
 export async function getExchangeRate(): Promise<ExchangeRateResult> {
@@ -317,6 +389,7 @@ export async function getExchangeRate(): Promise<ExchangeRateResult> {
   const cached = await redis.get(CACHE_KEY);
   if (cached) {
     console.log("[exchange-rate] cache hit", { key: CACHE_KEY });
+    recordFreshRate();
     return { ngnPerUsdc: parseFloat(cached), stale: false, source: "cache" };
   }
 
@@ -329,14 +402,16 @@ export async function getExchangeRate(): Promise<ExchangeRateResult> {
     maybeAlertIfStuckOpen();
     const staleRate = await getValidStaleRate(redis);
     if (staleRate !== null) {
+      recordFallbackUsage();
       return { ngnPerUsdc: staleRate, stale: true, source: "cache" };
     }
     // No stale rate available even with the circuit open — fall through to
-    // the fallback provider and hardcoded fallback below.
+    // the fallback provider below.
   } else {
     try {
       const rate = await fetchWithRetry(fetchFromHorizon);
       recordCircuitSuccess();
+      recordFreshRate();
       await cacheRate(redis, rate);
       console.log("[exchange-rate] fetched from Horizon", { rate });
       return { ngnPerUsdc: rate, stale: false, source: "horizon" };
@@ -349,6 +424,7 @@ export async function getExchangeRate(): Promise<ExchangeRateResult> {
   // ── 3. Fallback provider: Coingecko ───────────────────────────────────────
   try {
     const rate = await fetchWithRetry(fetchFromFallbackProvider);
+    recordFreshRate();
     await cacheRate(redis, rate);
     console.log("[exchange-rate] fetched from fallback provider (Coingecko)", { rate });
     return { ngnPerUsdc: rate, stale: false, source: "fallback-provider" };
@@ -362,12 +438,13 @@ export async function getExchangeRate(): Promise<ExchangeRateResult> {
   const staleRate = await getValidStaleRate(redis);
   if (staleRate !== null) {
     console.warn("[exchange-rate] serving stale rate", { rate: staleRate });
+    recordFallbackUsage();
     return { ngnPerUsdc: staleRate, stale: true, source: "cache" };
   }
 
-  // ── 5. Hardcoded last-resort fallback ─────────────────────────────────────
-  console.error("[exchange-rate] no stale rate available — using hardcoded fallback");
-  return { ngnPerUsdc: FALLBACK_RATE, stale: true, source: "fallback" };
+  // ── 5. No usable rate at all ──────────────────────────────────────────────
+  console.error("[exchange-rate] no cached rate available and all providers failed");
+  throw new RateUnavailableError();
 }
 
 /**
@@ -385,6 +462,10 @@ export async function lockExchangeRate(
   try {
     rateResult = await getExchangeRate();
   } catch (err) {
+    // Preserve 503-mapped errors so callers can respond with 503 Service Unavailable.
+    if (err instanceof StaleRateError || err instanceof RateUnavailableError) {
+      throw err;
+    }
     throw new ConversionError(
       `Cannot lock exchange rate for gift ${giftId}: rate is unavailable. ` +
         `Cause: ${err instanceof Error ? err.message : String(err)}`,

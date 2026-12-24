@@ -2,6 +2,7 @@
 
 > **Issue #103** — Create SLO dashboards and alert thresholds  
 > **Issue #546** — Configure SLO dashboards with error-budget burn-rate alerting  
+> **Issue #669** — Configure SLO dashboards with error-budget burn-rate alerts (H-7)  
 > Acceptance criteria: alerts have owners and runbooks; thresholds avoid alert noise;
 > launch-readiness gate H-7 SLOs (availability, latency, payment success) are defined,
 > graphed, and alerted on error-budget burn rate.
@@ -25,12 +26,29 @@ exposed at `/api/metrics` and are the source of the burn-rate alerts below.
 | P95 latency          | ≤ 500 ms   | `histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket[5m])) by (le))` | Rolling 30 days | 5 % of requests may exceed 500 ms |
 | Payment success rate | ≥ 99.5 %   | `sum(rate(payments_total{status="succeeded"}[5m])) / sum(rate(payments_total[5m]))` | Rolling 30 days | 0.5 % of payments |
 
+### Burn-rate SLOs (issue #669)
+
+These SLOs are alerted on error-budget burn rate (see
+[Error-Budget Burn-Rate Alerting](#error-budget-burn-rate-alerting)). Budget is
+measured over a rolling 30 days (720 h).
+
+| SLO                     | Target     | SLI                                                                  | Error budget (30 days)          |
+| ----------------------- | ---------- | -------------------------------------------------------------------- | ------------------------------- |
+| Gift creation success   | 99.5 %     | Non-5xx share of `POST /api/v1/gifts` (`gift_create_requests_total`) | 0.5 % of gift creation attempts |
+| Gift claim success      | 99.0 %     | Successful share of claim attempts (`gift_claim_requests_total`)     | 1 % of claim attempts           |
+| P99 API latency         | < 2 000 ms | Share of requests ≤ 2 s (`http_request_duration_seconds_bucket{le="2"}`) | 1 % of requests may exceed 2 s |
+
+> **Instrumentation gap:** the `gift_create_requests_total` and
+> `gift_claim_requests_total` counters, and `renderPrometheusMetrics()` used by
+> `/api/metrics`, are not yet emitted by `src/lib/metrics.ts`. The burn-rate rules
+> return no data until they are.
+
 ### Supporting SLOs
 
 | SLO                     | Target     | Measurement window | Error budget (30 days) |
 | ----------------------- | ---------- | ------------------ | ---------------------- |
-| P99 API latency         | ≤ 5 000 ms | Rolling 7 days     | —                      |
-| Gift claim success rate | 99.0 %     | Rolling 7 days     | 1 % of claim attempts  |
+| P99 API latency (7d view) | ≤ 5 000 ms | Rolling 7 days     | —                      |
+| Gift claim success rate (7d view) | 99.0 %     | Rolling 7 days     | 1 % of claim attempts  |
 | Cron scheduler lag      | ≤ 2 min    | Rolling 1 day      | —                      |
 | Health endpoint         | 99.9 %     | Rolling 30 days    | 43 minutes downtime    |
 
@@ -73,9 +91,12 @@ Recording rules and alert rules live in:
 
 #### Dashboard link
 
-The live dashboard is pinned in Slack `#ops` and linked from
-[`docs/ops/runbook.md`](./runbook.md#slo-dashboards) — see the runbook for the
-canonical URL.
+The canonical dashboard path is `${GRAFANA_URL}/d/lumigift-slo` (see
+[`docs/ops/runbook.md`](./runbook.md#slo-dashboards)).
+
+**Status: not yet provisioned.** No Grafana dashboard JSON or live URL exists in
+this repo yet. Once created, paste the full URL here, pin it in Slack `#ops`, and
+share it with the team.
 
 ---
 
@@ -172,9 +193,8 @@ not on a single spike.
 | 5xx spike             | `5xx_rate > 5 %`                           | 2 min    | P0       | On-call engineer | [runbook.md § Performance](./runbook.md#application-performance-degradation) |
 | Health endpoint down  | `/api/health` returns non-200 or times out | 2 checks | P0       | On-call engineer | [runbook.md § Database](./runbook.md#database-connection-failure)            |
 | SLO availability burn | Error budget > 50 % consumed in 1 hour     | —        | P1       | Engineering lead | [runbook.md](./runbook.md)                                                   |
-| SLO burn rate > 2×    | `slo:availability:burn_rate1h > 2`         | 1 h      | P1       | Engineering lead | [runbook.md § SLO Dashboards](./runbook.md#slo-dashboards)                   |
-| Latency burn rate > 2×| `slo:latency:burn_rate1h > 2`              | 1 h      | P1       | Engineering lead | [runbook.md § SLO Dashboards](./runbook.md#slo-dashboards)                   |
-| Payment burn rate > 2×| `slo:payment_success:burn_rate1h > 2`      | 1 h      | P1       | Engineering lead | [runbook.md § SLO Dashboards](./runbook.md#slo-dashboards)                   |
+| Burn rate 1h > 2 % budget | `slo:<slo>:burn_rate1h > 14.4` (all burn-rate SLOs) | 2 min | P1 | Engineering lead | [runbook.md § SLO Dashboards](./runbook.md#slo-dashboards) |
+| Burn rate 6h > 5 % budget | `slo:<slo>:burn_rate6h > 6` (all burn-rate SLOs)    | 15 min | P2 | Engineering lead | [runbook.md § SLO Dashboards](./runbook.md#slo-dashboards) |
 
 ### Latency Alerts
 
@@ -248,62 +268,27 @@ Configure monitors in Betterstack (or UptimeRobot / PingPong):
 
 ## Error-Budget Burn-Rate Alerting
 
-The launch-readiness SLOs are alerted on **error-budget burn rate**, not raw error
-rate. A burn rate of `1×` consumes the 30-day budget exactly over 30 days; `2×`
-consumes it in 15 days. The alert fires when the burn rate exceeds **2× for 1 hour**.
+The SLOs are alerted on **error-budget burn rate**, not raw error rate. Burn rate is
+the observed error ratio over a window divided by the error budget ratio; `1×`
+consumes the 30-day budget exactly over 30 days.
 
-Alert rule (from `docs/ops/grafana/alerts.yml`):
+Two windows, both thresholds expressed as a share of the **monthly (720 h) budget**:
 
-```yaml
-groups:
-  - name: slo-burn-rate
-    rules:
-      - alert: SLOAvailabilityBurnRateHigh
-        expr: slo:availability:burn_rate1h > 2
-        for: 1h
-        labels:
-          severity: P1
-          owner: engineering-lead
-        annotations:
-          summary: "Availability error budget burning > 2x"
-          runbook_url: "https://github.com/lumigift/lumigift/blob/main/docs/ops/runbook.md#slo-dashboards"
-      - alert: SLOLatencyBurnRateHigh
-        expr: slo:latency:burn_rate1h > 2
-        for: 1h
-        labels:
-          severity: P1
-          owner: engineering-lead
-        annotations:
-          summary: "Latency error budget burning > 2x"
-          runbook_url: "https://github.com/lumigift/lumigift/blob/main/docs/ops/runbook.md#slo-dashboards"
-      - alert: SLOPaymentBurnRateHigh
-        expr: slo:payment_success:burn_rate1h > 2
-        for: 1h
-        labels:
-          severity: P1
-          owner: engineering-lead
-        annotations:
-          summary: "Payment success error budget burning > 2x"
-          runbook_url: "https://github.com/lumigift/lumigift/blob/main/docs/ops/runbook.md#slo-dashboards"
-```
+| Window | Budget consumed | Burn-rate threshold | Alert severity | `for` |
+| ------ | --------------- | ------------------- | -------------- | ----- |
+| 1 h    | > 2 %           | `burn_rate1h > 14.4` | P1 (page)     | 2 m   |
+| 6 h    | > 5 %           | `burn_rate6h > 6`    | P2 (ticket)   | 15 m  |
 
-Burn-rate recording rules (from `docs/ops/grafana/recording-rules.yml`):
+Derivation: `threshold = budget_fraction × 720 / window_hours` → `0.02 × 720 / 1 = 14.4`,
+`0.05 × 720 / 6 = 6`.
 
-```yaml
-groups:
-  - name: slo-recording
-    rules:
-      - record: slo:availability:ratio_rate30d
-        expr: 1 - (sum(rate(http_requests_total{status=~"5.."}[30d])) / sum(rate(http_requests_total[30d])))
-      - record: slo:availability:burn_rate1h
-        expr: (1 - slo:availability:ratio_rate30d) / (1 - 0.999)
-      - record: slo:latency:burn_rate1h
-        expr: (sum(rate(http_request_duration_seconds_bucket{le="0.5"}[1h])) / sum(rate(http_request_duration_seconds_count[1h]))) / 0.95
-      - record: slo:payment_success:ratio_rate30d
-        expr: sum(rate(payments_total{status="succeeded"}[30d])) / sum(rate(payments_total[30d]))
-      - record: slo:payment_success:burn_rate1h
-        expr: (1 - slo:payment_success:ratio_rate30d) / (1 - 0.995)
-```
+Rules live in files (not inlined here so the doc and rules cannot drift):
+
+- [`grafana/recording-rules.yml`](./grafana/recording-rules.yml) — error ratios and burn rates for 1 h and 6 h windows
+- [`grafana/alerts.yml`](./grafana/alerts.yml) — the 1 h and 6 h alerts for each burn-rate SLO
+
+Import the alerts with `promtool check rules` before loading into Prometheus/Grafana.
+The `SLO_BURN_RATE_*` constants in `src/lib/metrics.ts` mirror these thresholds.
 
 > **CloudWatch alternative**: if Grafana is unavailable, replicate the same SLIs as
 > CloudWatch custom metrics (namespace `Lumigift/SLO`) and create a composite alarm

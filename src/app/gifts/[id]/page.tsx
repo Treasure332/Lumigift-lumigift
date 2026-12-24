@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { GiftCard } from "@/components/gift/GiftCard";
 import { GiftDetailClient } from "@/components/gift/GiftDetailClient";
 import { OfflineBanner } from "@/components/ui/OfflineBanner";
@@ -111,12 +112,9 @@ export default async function GiftClaimPage({ params, searchParams }: Props) {
         }}
       />
       <OfflineBanner />
-      <GiftDetailClient
-        initialGift={gift}
-        giftId={id}
-        perspective="recipient"
-        recipientStellarKey={stellarKey}
-      />
+      <ErrorBoundary giftId={id}>
+        <GiftCard gift={gift} perspective="recipient" recipientStellarKey={stellarKey} />
+      </ErrorBoundary>
     </main>
   );
 }

@@ -1,12 +1,14 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { VirtualGiftList } from "@/components/gift/VirtualGiftList";
 import { GiftCardSkeleton } from "@/components/gift/GiftCardSkeleton";
 import { OfflineBanner } from "@/components/ui/OfflineBanner";
+import { InstallPrompt } from "@/components/pwa/InstallPrompt";
+import { useInstallPrompt } from "@/contexts/InstallPromptContext";
 import styles from "./page.module.css";
 import type { ApiResponse } from "@/types";
 import type { GiftAnalytics, GiftPage } from "@/server/services/gift.service";
@@ -14,6 +16,7 @@ import { formatNGN } from "@/lib/currency";
 
 const PAGE_SIZE = 10;
 const SEARCH_DEBOUNCE_MS = 300;
+const SCROLL_STORAGE_KEY = "dashboard:gift-list-scroll";
 const DATE_FORMATTER = new Intl.DateTimeFormat(undefined, {
   year: "numeric",
   month: "short",
@@ -84,6 +87,7 @@ export default function DashboardPage() {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  const { canInstall, isDismissed, markEngaged } = useInstallPrompt();
 
   const urlSearch = searchParams.get("search") ?? "";
   const urlStatus = normalizeStatus(searchParams.get("status"));
@@ -93,12 +97,6 @@ export default function DashboardPage() {
   const [search, setSearch] = useState(urlSearch);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>(urlStatus);
 
-  // Stack of cursors visited — index 0 is always null (first page).
-  const [cursorStack, setCursorStack] = useState<Array<string | null>>([null]);
-  const [stackIndex, setStackIndex] = useState(0);
-
-  const cursor = cursorStack[stackIndex];
-  const pageNumber = stackIndex + 1;
   const hasActiveFilters = search.length > 0 || statusFilter !== "";
 
   // Keep local state in sync when the URL changes (back/forward, shared links).
@@ -110,8 +108,6 @@ export default function DashboardPage() {
     setSearchInput(urlSearch);
     setSearch(urlSearch);
     setStatusFilter(urlStatus);
-    setCursorStack([null]);
-    setStackIndex(0);
   }, [urlSearch, urlStatus]);
 
   // Debounce the search input (300ms) before applying it.
@@ -119,8 +115,6 @@ export default function DashboardPage() {
     if (searchInput === search) return;
     const timer = setTimeout(() => {
       setSearch(searchInput);
-      setCursorStack([null]);
-      setStackIndex(0);
     }, SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
   }, [searchInput, search]);
@@ -143,21 +137,28 @@ export default function DashboardPage() {
 
   function handleStatusChange(value: StatusFilter) {
     setStatusFilter(value);
-    setCursorStack([null]);
-    setStackIndex(0);
   }
 
   function clearFilters() {
     setSearchInput("");
     setSearch("");
     setStatusFilter("");
-    setCursorStack([null]);
-    setStackIndex(0);
   }
 
-  const { data, status, isFetching, isStale, refetch } = useQuery({
-    queryKey: ["gifts", "cursor", cursor, search, statusFilter],
-    queryFn: () => fetchGiftsCursor(cursor, PAGE_SIZE, search, statusFilter),
+  const {
+    data,
+    status,
+    isFetching,
+    isFetchingNextPage,
+    hasNextPage,
+    fetchNextPage,
+    isStale,
+    refetch,
+  } = useInfiniteQuery({
+    queryKey: ["gifts", "cursor", search, statusFilter],
+    queryFn: ({ pageParam }) => fetchGiftsCursor(pageParam, PAGE_SIZE, search, statusFilter),
+    initialPageParam: null as string | null,
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
   });
   const {
     data: analytics,
@@ -169,20 +170,63 @@ export default function DashboardPage() {
     refetchInterval: 30_000,
   });
 
+  // Issue #644: the install banner is only surfaced once the user has sent or
+  // claimed at least one gift. Engagement is derived from analytics data and
+  // persisted by the install prompt context.
+  const hasSentOrClaimedGift = Boolean(
+    analytics && (analytics.totalGiftsSent > 0 || analytics.claimedGiftCount > 0),
+  );
+
+  useEffect(() => {
+    if (hasSentOrClaimedGift) markEngaged();
+  }, [hasSentOrClaimedGift, markEngaged]);
+
+  const showInstallBanner = hasSentOrClaimedGift && canInstall && !isDismissed;
+
   const canGoNext = Boolean(data?.nextCursor) && !isFetching;
   const canGoPrev = stackIndex > 0 && !isFetching;
 
-  function goNext() {
-    if (!data?.nextCursor) return;
-    const newStack = [...cursorStack.slice(0, stackIndex + 1), data.nextCursor];
-    setCursorStack(newStack);
-    setStackIndex((i) => i + 1);
-  }
+  // Persisted scroll offset so navigating away and back restores the position.
+  const scrollRestoredRef = useRef(false);
+  useEffect(() => {
+    if (scrollRestoredRef.current || status !== "success") return;
+    scrollRestoredRef.current = true;
+    let saved: number | null = null;
+    try {
+      const raw = window.sessionStorage.getItem(SCROLL_STORAGE_KEY);
+      if (raw !== null) saved = Number(raw);
+    } catch {
+      saved = null;
+    }
+    if (saved && Number.isFinite(saved) && saved > 0) {
+      window.requestAnimationFrame(() => window.scrollTo({ top: saved, behavior: "auto" }));
+    }
+  }, [status]);
 
-  function goPrev() {
-    if (stackIndex === 0) return;
-    setStackIndex((i) => i - 1);
-  }
+  useEffect(() => {
+    let frame = 0;
+    function handleScroll() {
+      if (frame) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = 0;
+        try {
+          window.sessionStorage.setItem(SCROLL_STORAGE_KEY, String(window.scrollY));
+        } catch {
+          // Storage unavailable — scroll restoration is best-effort.
+        }
+      });
+    }
+    window.addEventListener("scroll", handleScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", handleScroll);
+      if (frame) window.cancelAnimationFrame(frame);
+    };
+  }, []);
+
+  const loadMore = useCallback(() => {
+    if (!hasNextPage || isFetchingNextPage) return;
+    void fetchNextPage();
+  }, [hasNextPage, isFetchingNextPage, fetchNextPage]);
 
   // ── Loading (initial fetch) ──────────────────────────────────────────────
   if (status === "pending") {
@@ -227,13 +271,13 @@ export default function DashboardPage() {
     );
   }
 
-  const { gifts, total, nextCursor } = data!;
-
   return (
     <div className={styles.page}>
       <div className="container">
         <OfflineBanner />
         <h1 className={styles.title}>Your Gifts</h1>
+
+        {showInstallBanner && <InstallPrompt />}
 
         <section className={styles.analytics} aria-labelledby="analytics-title">
           <div className={styles.analyticsHeader}>
@@ -405,7 +449,7 @@ export default function DashboardPage() {
           )}
         </div>
 
-        {gifts.length === 0 && stackIndex === 0 ? (
+        {gifts.length === 0 ? (
           // ── Empty state ───────────────────────────────────────────────────
           <div className={styles.empty} role="status" aria-label="No gifts found">
             <div className={styles.emptyIconWrapper} aria-hidden="true">
@@ -454,38 +498,33 @@ export default function DashboardPage() {
               Page {pageNumber} · {total} gift{total !== 1 ? "s" : ""} total
             </p>
 
-            {/* Skeleton replaces grid while fetching next/prev page */}
-            {isFetching ? (
+            <VirtualGiftList
+              gifts={gifts}
+              perspective="sender"
+              hasNextPage={Boolean(hasNextPage)}
+              isFetchingNextPage={isFetchingNextPage}
+              onLoadMore={loadMore}
+            />
+
+            {isFetchingNextPage && (
               <div className={styles.grid} aria-live="polite" aria-busy="true">
                 <GiftCardSkeleton count={PAGE_SIZE} />
               </div>
-            ) : (
-              <VirtualGiftList gifts={gifts} perspective="sender" />
             )}
 
             <nav className={styles.pagination} aria-label="Gift history pagination">
-              <button
-                className="btn btn--secondary"
-                onClick={goPrev}
-                disabled={!canGoPrev}
-                aria-label="Previous page"
-                aria-disabled={!canGoPrev}
-              >
-                ← Previous
-              </button>
-
               <span aria-live="polite" aria-atomic="true">
-                Page {pageNumber}
+                Showing {gifts.length} of {total} gift{total !== 1 ? "s" : ""}
               </span>
 
               <button
                 className="btn btn--secondary"
-                onClick={goNext}
-                disabled={!canGoNext}
-                aria-label={nextCursor ? "Next page" : "No more pages"}
-                aria-disabled={!canGoNext}
+                onClick={loadMore}
+                disabled={!nextCursor || isFetchingNextPage}
+                aria-label={nextCursor ? "Load more gifts" : "No more gifts"}
+                aria-disabled={!nextCursor || isFetchingNextPage}
               >
-                Next →
+                {isFetchingNextPage ? "Loading…" : nextCursor ? "Load more" : "All loaded"}
               </button>
             </nav>
           </>
