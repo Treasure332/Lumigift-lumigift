@@ -4,7 +4,7 @@ This runbook provides procedures for handling common production incidents in Lum
 
 ## General Guidelines
 
-- **Alert Channels**: Incidents are alerted via PagerDuty (Sentry and CloudWatch integrations), Vercel monitoring, or manual reports
+- **Alert Channels**: Incidents are alerted via PagerDuty (Sentry, uptime monitor and CloudWatch integrations — see [On-Call & Escalation](#on-call--escalation)), Vercel monitoring, or manual reports
 - **Response Times**:
   - P0 (Critical): <15 minutes
   - P1 (High): <1 hour

@@ -69,6 +69,16 @@ const envSchema = z.object({
   NEXTAUTH_ROTATION_GRACE_HOURS: z.coerce.number().int().positive().default(24),
   CSRF_SECRET: secretField(32, "CSRF_SECRET"),
 
+  // Two-factor authentication (issue #635): 32-byte key (64 hex chars or base64)
+  // that encrypts TOTP secrets at rest. Optional so deployments that do not use
+  // 2FA need no key; enrollment/verification fail closed when it is unset.
+  TOTP_ENCRYPTION_KEY: z
+    .string()
+    .regex(/^([0-9a-fA-F]{64}|[A-Za-z0-9+/]{43}=?)?$/, {
+      message: "TOTP_ENCRYPTION_KEY must be 32 bytes (64 hex characters or base64)",
+    })
+    .optional(),
+
   // Database
   // DATABASE_URL is optional when DATABASE_SECRET_ARN is provided (credentials
   // are fetched at runtime from AWS Secrets Manager — see issue #556).

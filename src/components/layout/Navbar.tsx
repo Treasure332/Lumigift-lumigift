@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import { ThemeToggle } from "@/components/ui/ThemeToggle";
 import { NotificationBell } from "@/components/ui/NotificationBell";
+import { usePendingClaims } from "@/hooks/usePendingClaims";
 import { useTranslation, SUPPORTED_LOCALES } from "@/i18n";
 import type { Locale } from "@/i18n/types";
 import styles from "./Navbar.module.css";
@@ -23,6 +24,7 @@ export function Navbar() {
   const buttonRef = useRef<HTMLButtonElement>(null);
   const focusTrapEndRef = useRef<HTMLSpanElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const pendingClaims = usePendingClaims();
 
   const closeMenu = useCallback(() => {
     setMenuOpen(false);
@@ -90,6 +92,13 @@ export function Navbar() {
                   onClick={handleLinkClick}
                 >
                   {t(labelKey)}
+                  {href === "/dashboard" && pendingClaims > 0 && (
+                    <span className={styles.badge} data-testid="pending-claims-badge">
+                      {/* Visual count is hidden from AT; the sr-only text carries the meaning. */}
+                      <span aria-hidden="true">{pendingClaims > 99 ? "99+" : pendingClaims}</span>
+                      <span className="sr-only">{t("nav.pending_claims", { count: pendingClaims })}</span>
+                    </span>
+                  )}
                 </Link>
               </li>
             );

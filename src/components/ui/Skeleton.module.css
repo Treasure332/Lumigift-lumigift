@@ -1,0 +1,31 @@
+/*
+ * Theme-aware skeleton primitive (issue #636).
+ *
+ * Colours come from design tokens so the placeholder works in both the light
+ * and dark themes. Sizes are always set explicitly by the consumer so a
+ * skeleton occupies the same box as the content that replaces it (CLS <= 0.1).
+ */
+.skeleton {
+  display: block;
+  max-width: 100%;
+  background-color: var(--color-bg-elevated);
+  border-radius: var(--radius-md);
+  animation: skeletonPulse 1.4s ease-in-out infinite;
+}
+
+@keyframes skeletonPulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+/* Respect reduced-motion: static placeholder, no animation. */
+@media (prefers-reduced-motion: reduce) {
+  .skeleton {
+    animation: none;
+  }
+}

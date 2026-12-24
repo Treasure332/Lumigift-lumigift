@@ -288,9 +288,7 @@ export default function DashboardPage() {
           </div>
 
           {analyticsStatus === "pending" ? (
-            <p className={styles.analyticsMessage} role="status" aria-busy="true">
-              Loading gift analytics…
-            </p>
+            <AnalyticsSkeleton />
           ) : analyticsStatus === "error" ? (
             <div className={styles.analyticsError} role="alert">
               <p>Gift analytics could not be loaded.</p>
